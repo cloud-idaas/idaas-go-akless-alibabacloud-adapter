@@ -182,12 +182,12 @@ func TestParseUTCDate(t *testing.T) {
 func TestParsePamError(t *testing.T) {
 	// OAuth2 格式
 	code, msg := parsePamError([]byte(`{"error":"invalid_request","error_description":"bad"}`), 400)
-	if code != "invalid_request" || msg != "bad" {
+	if code != "invalid_request" || msg != "PAM API returned status 400" {
 		t.Errorf("oauth2 fmt: code=%q msg=%q", code, msg)
 	}
 	// IDaaS 自定义格式
 	code, msg = parsePamError([]byte(`{"code":"NotFound","message":"no role"}`), 404)
-	if code != "NotFound" || msg != "no role" {
+	if code != "NotFound" || msg != "PAM API returned status 404" {
 		t.Errorf("idaas fmt: code=%q msg=%q", code, msg)
 	}
 	// 非 JSON → 回退 PamApiError

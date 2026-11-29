@@ -164,6 +164,15 @@ func isSlsAuthorizedButDenied(err error) bool {
 	return strings.Contains(err.Error(), "denied by sts or ram")
 }
 
+func isExpectedMissingRoleError(err error) bool {
+	var clientErr *sdkerrors.ClientError
+	return errors.As(err, &clientErr) && clientErr.Code == "cloud_account_role_not_found"
+}
+
+func isSlsProbeDenial(configuredEndpoint string, err error) bool {
+	return strings.TrimSpace(configuredEndpoint) == "" && isSlsAuthorizedButDenied(err)
+}
+
 // --- 通用 provider：端到端获取 STS ---
 
 // TestIntegration_GenericProvider_GetCredential 全链路验证：
@@ -246,7 +255,7 @@ func TestIntegration_CredentialCache_Reuse(t *testing.T) {
 }
 
 // TestIntegration_InvalidRoleArn_Error 验证真实 PAM 对不存在角色的 4xx 错误映射。
-// 构造一个语法合法但不存在的 roleArn，期望返回 ClientError（携带 error_code）。
+// 构造一个不存在的 roleArn，只接受后端约定的角色不存在业务错误。
 func TestIntegration_InvalidRoleArn_Error(t *testing.T) {
 	roleArn := requireIntegration(t)
 
@@ -256,22 +265,10 @@ func TestIntegration_InvalidRoleArn_Error(t *testing.T) {
 	}
 
 	_, err = provider.GetStsCredential()
-	if err == nil {
-		t.Fatal("expected an error for a non-existent cloud account role, got nil")
+	if !isExpectedMissingRoleError(err) {
+		t.Fatalf("expected ClientError(cloud_account_role_not_found), got %T", err)
 	}
-	t.Logf("non-existent role error: %v", err)
-
-	var ce *sdkerrors.ClientError
-	if !errors.As(err, &ce) {
-		// 网络不通等其他类型错误也算链路发现问题的信号，给出提示但不判失败。
-		t.Logf("error is %T (not *ClientError); if this is a network error, "+
-			"check connectivity to the developer API endpoint", err)
-		return
-	}
-	if ce.Code == "" {
-		t.Error("ClientError should carry a non-empty error code")
-	}
-	t.Logf("mapped to ClientError, code=%q message=%q", ce.Code, ce.Message)
+	t.Log("PAM rejected the missing role with cloud_account_role_not_found")
 }
 
 // TestIntegration_FullArgOverload 验证全参构造路径：
@@ -468,7 +465,11 @@ func TestIntegration_OSSV2_ListObjects(t *testing.T) {
 func TestIntegration_SLS_ListProjects(t *testing.T) {
 	roleArn := requireIntegration(t)
 
-	endpoint := envOr("SLS_ENDPOINT", "cn-hangzhou.log.aliyuncs.com")
+	configuredEndpoint := strings.TrimSpace(os.Getenv("SLS_ENDPOINT"))
+	endpoint := configuredEndpoint
+	if endpoint == "" {
+		endpoint = "cn-hangzhou.log.aliyuncs.com"
+	}
 
 	credProvider, err := GetSLSCredentialsProvider(roleArn)
 	if err != nil {
@@ -478,11 +479,11 @@ func TestIntegration_SLS_ListProjects(t *testing.T) {
 	client := (&sls.Client{Endpoint: strings.TrimSpace(endpoint)}).WithCredentialsProvider(credProvider)
 	projects, err := client.ListProject()
 	if err != nil {
-		if isSlsAuthorizedButDenied(err) {
-			t.Logf("probe: request authenticated by SLS, denied by RAM/STS policy (chain validated): %v", err)
+		if isSlsProbeDenial(configuredEndpoint, err) {
+			t.Log("probe: request authenticated by SLS, denied by RAM/STS policy (chain validated)")
 			return
 		}
-		t.Fatalf("ListProject(endpoint=%s): %v", endpoint, err)
+		t.Fatalf("SLS ListProject failed (%T); a configured endpoint requires success", err)
 	}
-	t.Logf("SLS ListProject(endpoint=%s) ok, %d projects", endpoint, len(projects))
+	t.Logf("SLS ListProject succeeded, %d projects", len(projects))
 }

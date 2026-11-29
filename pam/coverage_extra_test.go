@@ -168,10 +168,7 @@ func TestDomainCredentialGetters(t *testing.T) {
 	}
 }
 
-// 缓存的 STS 已真正过期（PAM 返回过期凭证 / PAM 持续故障缓冲耗尽）→ fail-fast 返回 error，
-// 不返回过期凭证（避免下游云请求拿到 403/ExpiredToken 难以定位根因）。
-// 同时覆盖 refreshCredential 的 expiresIn<=0 分支（预取点=now）。
-// 使用独立错误码 CredentialExpired，区别于真实 PAM API 错误（PamApiError）。
+// PAM 返回已过期的 STS 时，拒绝该凭据并返回 CredentialExpired。
 func TestGetStsCredential_FailFastOnExpired(t *testing.T) {
 	// PAM 返回一个已过期的 STS（expiration 在过去）。
 	past := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)

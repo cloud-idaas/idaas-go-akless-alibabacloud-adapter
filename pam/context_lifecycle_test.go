@@ -173,9 +173,8 @@ func TestGetStsCredential_DegradesToCachedInStaleWindow(t *testing.T) {
 	}
 }
 
-// 越过 ExpiresAt 且刷新失败：supplier 交回过期旧值（ErrStaleCredentialReturned 信号），
-// 适配器必须 fail-fast 抛 CredentialExpired，并把降级信号保留在 cause 链里。
-func TestGetStsCredential_ExpiredCacheFailFastKeepsStaleSignal(t *testing.T) {
+// 越过 ExpiresAt 且刷新失败：拒绝旧凭据，并保留脱敏后的刷新错误。
+func TestGetStsCredential_ExpiredCachePreservesRefreshError(t *testing.T) {
 	base := time.Now().UTC()
 	clock := useFakeClock(t, base)
 
@@ -190,13 +189,13 @@ func TestGetStsCredential_ExpiredCacheFailFastKeepsStaleSignal(t *testing.T) {
 	http.err = fmt.Errorf("pam unavailable")
 	clock.advance(11 * time.Minute) // 已过真实过期点
 
-	_, err := p.GetStsCredential()
+	value, err := p.GetStsCredential()
 	var ce *sdkerrors.CredentialError
-	if !errors.As(err, &ce) || ce.Code != constants.CredentialExpired {
-		t.Fatalf("expected CredentialError[%s], got %T: %v", constants.CredentialExpired, err, err)
+	if value != nil || !errors.As(err, &ce) || ce.Code != constants.HttpError {
+		t.Fatalf("expected CredentialError[%s] without credentials, got %T: %v", constants.HttpError, err, err)
 	}
-	if !errors.Is(err, cache.ErrStaleCredentialReturned) {
-		t.Errorf("error cause should retain the SDK degrade signal, got: %v", err)
+	if errors.Unwrap(err) != nil {
+		t.Error("arbitrary transport causes must not escape")
 	}
 }
 

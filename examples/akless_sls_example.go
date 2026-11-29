@@ -36,7 +36,7 @@ func main() {
 		log.Fatalf("Failed to initialize IDaaS: %v", err)
 	}
 
-	// 2. Create SLS credentials provider via factory.
+	// 2. Create SLS credentials provider via the package-level constructor.
 	credProvider, err := pam.GetSLSCredentialsProvider(roleArn)
 	if err != nil {
 		log.Fatalf("Failed to create SLS credentials provider: %v", err)

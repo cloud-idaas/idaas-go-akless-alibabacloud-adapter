@@ -3,13 +3,12 @@
 // ECS 端到端用例：验证通用 provider（credentials-go 路径）换取的 STS 凭证
 // 可真实调用阿里云 ECS OpenAPI。
 //
-// 本仓不提供 ECS 专用适配器（ECS SDK 直接消费 credentials.Credential），
-// 这里用阿里云 RPC V1（HMAC-SHA1）签名规范直调 DescribeInstances，
-// 与任意官方 SDK 内部的签名行为一致——证明 STS 凭证对"任何阿里云服务"可用。
+// 本仓不提供 ECS 专用适配器。这里用 RPC V1（HMAC-SHA1）签名直调
+// DescribeInstances，验证该 STS 凭证的 ECS 请求签名与授权。
 //
 // 前置条件：
 //   - 与 integration_test.go 相同的必需配置（cloud_idaas.json / IDAAS_CLIENT_SECRET /
-//     IDAAS_ROLE_ARN）；
+//     ALIBABA_CLOUD_ROLE_ARN，兼容旧名 IDAAS_ROLE_ARN）；
 //   - 角色需具备 ECS 只读权限（如 AliyunECSReadOnlyAccess 或自定义 ecs:Describe* 授权）。
 //
 // 可选环境变量：ECS_REGION（默认 cn-hangzhou）。
@@ -22,6 +21,7 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -48,11 +48,11 @@ func TestIntegration_ECS_DescribeInstances(t *testing.T) {
 		t.Fatalf("GetCredential: %v", err)
 	}
 	if model.AccessKeyId == nil || model.AccessKeySecret == nil || model.SecurityToken == nil {
-		t.Fatalf("credential model has empty fields: %+v", model)
+		t.Fatal("credential model has empty fields")
 	}
 
 	// 2. 用 STS 凭证签名直调 ECS DescribeInstances。
-	body, err := ecsRpcV1Get(region, "DescribeInstances",
+	total, err := ecsRpcV1Get(region, "DescribeInstances",
 		map[string]string{
 			"Version":  "2014-05-26",
 			"RegionId": region,
@@ -62,50 +62,46 @@ func TestIntegration_ECS_DescribeInstances(t *testing.T) {
 		t.Fatalf("call ECS API: %v", err)
 	}
 
-	// 3. 解析响应：错误响应携带 Code/Message，成功响应携带 Instances/TotalCount。
-	var resp map[string]interface{}
-	if err := json.Unmarshal(body, &resp); err != nil {
-		t.Fatalf("failed to parse ECS response: %v\nbody: %s", err, body)
-	}
-	if code, ok := resp["Code"].(string); ok {
-		t.Fatalf("ECS API returned error code %q: %v", code, resp["Message"])
-	}
-
-	total, _ := resp["TotalCount"].(float64)
-	t.Logf("ECS DescribeInstances(region=%s) ok, TotalCount=%d", region, int(total))
-
-	if instances, ok := resp["Instances"].(map[string]interface{}); ok {
-		if list, ok := instances["Instance"].([]interface{}); ok {
-			for i, item := range list {
-				if i >= 5 {
-					t.Logf("  ... %d more instances omitted", len(list)-5)
-					break
-				}
-				if inst, ok := item.(map[string]interface{}); ok {
-					t.Logf("  instance: id=%v name=%v status=%v",
-						inst["InstanceId"], inst["InstanceName"], inst["Status"])
-				}
-			}
-		}
-	}
+	t.Logf("ECS DescribeInstances(region=%s) ok, TotalCount=%d", region, total)
 }
 
-// ecsRpcV1Get 用 STS 凭证对阿里云 RPC API 做 V1 签名并发起 GET 调用，返回响应体。
-func ecsRpcV1Get(region, action string, apiParams map[string]string, ak, sk, securityToken string) ([]byte, error) {
+// ecsRpcV1Get validates DescribeInstances without exposing signed URLs or response contents.
+func ecsRpcV1Get(region, action string, apiParams map[string]string, ak, sk, securityToken string) (int, error) {
 	query := signRpcV1Query(ak, sk, securityToken, action, apiParams)
 	endpoint := fmt.Sprintf("https://ecs.%s.aliyuncs.com/?%s", region, query)
 
-	httpClient := &http.Client{Timeout: 15 * time.Second}
+	httpClient := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := httpClient.Get(endpoint)
 	if err != nil {
-		return nil, err
+		return 0, errors.New("ECS request failed")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("ECS API returned HTTP %d", resp.StatusCode)
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read response (status %d): %w", resp.StatusCode, err)
+		return 0, fmt.Errorf("read ECS response failed (HTTP %d)", resp.StatusCode)
 	}
-	return body, nil
+	var result struct {
+		Code       string `json:"Code"`
+		TotalCount *int   `json:"TotalCount"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return 0, errors.New("invalid ECS response")
+	}
+	if result.Code != "" {
+		return 0, errors.New("ECS returned an API error")
+	}
+	if result.TotalCount == nil || *result.TotalCount < 0 {
+		return 0, errors.New("ECS response has no valid TotalCount")
+	}
+	return *result.TotalCount, nil
 }
 
 // signRpcV1Query 按阿里云 RPC API 签名版本 1.0 构造已签名的 query string：

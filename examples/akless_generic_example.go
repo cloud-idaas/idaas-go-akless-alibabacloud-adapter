@@ -36,7 +36,7 @@ func main() {
 		log.Fatalf("Failed to initialize IDaaS: %v", err)
 	}
 
-	// 2. Create generic credentials provider via factory.
+	// 2. Create generic credentials provider via the package-level constructor.
 	credProvider, err := pam.GetAlibabaCloudCredentialsProvider(roleArn)
 	if err != nil {
 		log.Fatalf("Failed to create credentials provider: %v", err)

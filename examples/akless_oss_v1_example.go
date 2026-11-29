@@ -43,7 +43,7 @@ func main() {
 		log.Fatalf("Failed to initialize IDaaS: %v", err)
 	}
 
-	// 2. Create OSS V1 credentials provider via factory (zero-arg overload).
+	// 2. Create OSS V1 credentials provider via the package-level constructor.
 	credProvider, err := pam.GetOSSV1CredentialsProvider(roleArn)
 	if err != nil {
 		log.Fatalf("Failed to create OSS V1 credentials provider: %v", err)

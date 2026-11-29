@@ -60,29 +60,17 @@ Out of scope:
 - Findings from running the adapter against an IDaaS instance you do not own
   without authorization.
 
-## Known dependency risks
+## Dependency compatibility
 
-### aliyun-log-go-sdk pinned to v0.1.74
+The SLS dependency baseline is `aliyun-log-go-sdk v0.1.69`, which supports the
+credentials-provider interface without introducing `klauspost/compress`.
+This removes GO-2026-6865 from the adapter's default dependency graph while
+retaining Go 1.22 compatibility.
 
-`aliyun-log-go-sdk` is pinned to **v0.1.74**, one patch behind the latest
-v0.1.75. The downgrade is deliberate: v0.1.75 declares `go 1.19` in its
-`go.mod`, which would break this adapter's Go 1.18 compatibility floor (the
-floor shared by the tencent and alibabacloud sibling adapters; only the aws
-adapter requires Go 1.22 due to `aws-sdk-go-v2 v1.36.3`).
-
-The SLS API surface consumed by `pam/integration_test.go` (`sls.Client{}`,
-`.WithCredentialsProvider`, `.ListProject`) is unchanged between v0.1.74 and
-v0.1.75 — only the module's declared Go floor moved.
-
-**Residual risk:** the release notes for v0.1.75 are not retrievable in this
-environment (GitHub releases / raw CHANGELOG return HTTP 403), so we cannot
-definitively rule out a security fix landing in v0.1.75 that this pin skips.
-If you operate this adapter in a hardened SLS-heavy workload and learn of a
-v0.1.75 security advisory, treat the Go-floor conflict as a tracked debt and
-re-evaluate: either raise the adapter's Go floor (coordinating with the
-sibling adapters) or backport the specific fix. Until then the pin is on the
-"sustained-Go-1.18-compatibility" side of the trade, and the known API
-surface is verified by the integration test suite under `-tags=integration`.
+Consumers selecting a newer SLS SDK may reintroduce the affected compression
+dependency. Run `govulncheck ./...` in the consuming application after dependency
+changes; the adapter's dependency baseline does not constrain higher versions
+selected by other modules.
 
 ## Safe disclosure
 

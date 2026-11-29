@@ -1,6 +1,8 @@
 package pam
 
 import (
+	"github.com/cloud-idaas/idaas-go-core-sdk/config"
+	"github.com/cloud-idaas/idaas-go-core-sdk/enums"
 	"github.com/cloud-idaas/idaas-go-core-sdk/http"
 	"github.com/cloud-idaas/idaas-go-core-sdk/logger"
 	"github.com/cloud-idaas/idaas-go-core-sdk/provider"
@@ -17,16 +19,27 @@ type CredentialsProviderOption func(*credentialsProviderConfig)
 
 // credentialsProviderConfig 是 functional option（CredentialsProviderOption）的内部配置载体。
 type credentialsProviderConfig struct {
-	developerApiEndpoint string
-	idaasInstanceId      string
-	credentialProvider   provider.IDaaSCredentialProvider // spec F-AKLESS-CORE-02 的主参数
-	oidcTokenProvider    provider.OidcTokenProvider       // 高级/测试注入；设置后优先于 credentialProvider
-	roleArn              string
-	connectTimeout       int
-	readTimeout          int
-	httpClient           http.HttpClient // 未导出，仅用于测试注入 fake client
-	logger               logger.Logger   // 日志实现；未注入时构造器回退 logger.Default()
-	preflight            bool            // 构造期预检：立即换取一次 STS 验证链路，失败 fail-fast
+	developerApiEndpoint   string
+	idaasInstanceId        string
+	credentialProvider     provider.IDaaSCredentialProvider // spec F-AKLESS-CORE-02 的主参数
+	oidcTokenProvider      provider.OidcTokenProvider       // 高级/测试注入；设置后优先于 credentialProvider
+	roleArn                string
+	connectTimeout         int
+	readTimeout            int
+	httpClient             http.HttpClient // 未导出，仅用于测试注入 fake client
+	logger                 logger.Logger   // 日志实现；未注入时构造器回退 logger.Default()
+	preflight              bool            // 构造期预检：立即换取一次 STS 验证链路，失败 fail-fast
+	userAgentConfiguration *config.HttpConfiguration
+	failureMode            *enums.FailureMode
+}
+
+// WithFailureMode controls STS refresh failures in the waiting phase.
+// STRICT returns the refresh error; LENIENT may return an unexpired cached credential.
+// Defaults to LENIENT. Core Token settings are independent.
+func WithFailureMode(mode enums.FailureMode) CredentialsProviderOption {
+	return func(c *credentialsProviderConfig) {
+		c.failureMode = &mode
+	}
 }
 
 // WithCredentialProvider 设置核心 SDK 凭证提供者（IDaaSCredentialProvider）。

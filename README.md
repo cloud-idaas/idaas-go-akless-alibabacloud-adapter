@@ -29,7 +29,7 @@ Go SDK for IDaaS (Identity as a Service) AKless Alibaba Cloud Adapter — Enable
 - **Multi-SDK Compatible**: Adapts four credential-provider interfaces — `credentials-go` (generic), OSS V1 SDK, OSS V2 SDK, and SLS SDK
 - **Automatic Credential Refresh**: Built-in credential caching via Core SDK `CachedResultSupplier` with singleflight; background prefetch at the 2/3-life point, synchronous refresh at the 4/5 point with a 1/5 stale-degrade buffer, stale-on-failure degradation
 - **Structured Errors**: All errors are typed (`ClientError`/`ServerError`/`CredentialError`/`ConfigError`) with error codes, supporting `errors.As`
-- **Strict 4xx/5xx Split**: 4xx → `ClientError` (carrying the PAM `error`/`code` field — both the standard OAuth and IDaaS error formats are accepted), 5xx → `ServerError`
+- **Strict 4xx/5xx Split**: 4xx → `ClientError`, 5xx → `ServerError`. PAM `error`/`code` values pass through unchanged; responses without a usable code fall back to `PamApiError`. Response bodies, server messages and arbitrary external error causes are omitted.
 - **Package-level Constructors & Options**: Idiomatic Go package-level `Get*` functions (single `roleArn` arg, the rest pulled from the initialized Core SDK singleton); functional-options constructor for advanced / multi-instance use
 - **Customizable Timeouts**: Supports separate connect and read timeout configuration
 
@@ -41,7 +41,7 @@ Go SDK for IDaaS (Identity as a Service) AKless Alibaba Cloud Adapter — Enable
   - github.com/aliyun/credentials-go (generic adapter)
   - github.com/aliyun/aliyun-oss-go-sdk (OSS V1 adapter)
   - github.com/aliyun/alibabacloud-oss-go-sdk-v2 (OSS V2 adapter)
-  - github.com/aliyun/aliyun-log-go-sdk (SLS adapter)
+  - github.com/aliyun/aliyun-log-go-sdk v0.1.69 (SLS adapter; Go 1.22-compatible baseline without the affected compress dependency)
 
 > **Dependency scope:** All four cloud-SDK dependencies are declared in one Go module and all
 > adapter implementations live in one `package pam` (mirroring the Java/Python adapters). Importing
@@ -111,8 +111,13 @@ import (
 
 func main() {
     // 1. Initialize IDaaS Core SDK
-    idaasCfg, _ := idaasconfig.NewConfigReader().LoadWithPriority("")
-    _ = factory.InitWithConfig(idaasCfg)
+    idaasCfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
+    if err != nil {
+        log.Fatalf("Failed to load IDaaS config: %v", err)
+    }
+    if err := factory.InitWithConfig(idaasCfg); err != nil {
+        log.Fatalf("Failed to initialize IDaaS: %v", err)
+    }
 
     // 2. Create OSS V1 credentials provider
     credProvider, err := pam.GetOSSV1CredentialsProvider("acs:ram::<uid>:role/<name>")
@@ -121,10 +126,19 @@ func main() {
     }
 
     // 3. Create OSS client with akless credentials
-    client, _ := oss.New("https://oss-cn-hangzhou.aliyuncs.com", "", "",
+    client, err := oss.New("https://oss-cn-hangzhou.aliyuncs.com", "", "",
         oss.AuthVersion(oss.AuthV4), oss.Region("cn-hangzhou"), oss.SetCredentialsProvider(credProvider))
-    bucketClient, _ := client.Bucket("your-bucket")
-    result, _ := bucketClient.ListObjects(oss.MaxKeys(100))
+    if err != nil {
+        log.Fatalf("Failed to create OSS client: %v", err)
+    }
+    bucketClient, err := client.Bucket("your-bucket")
+    if err != nil {
+        log.Fatalf("Failed to select bucket: %v", err)
+    }
+    result, err := bucketClient.ListObjects(oss.MaxKeys(100))
+    if err != nil {
+        log.Fatalf("Failed to list objects: %v", err)
+    }
     for _, obj := range result.Objects {
         log.Println(obj.Key)
     }
@@ -182,6 +196,7 @@ provider, err := pam.NewIDaaSPamAlibabaCloudCredentialsProvider(
     pam.WithReadTimeout(10000),    // optional, default 10000ms
     pam.WithPreflight(),           // optional, construction-time STS exchange to fail-fast validate the chain
     pam.WithLogger(l),             // optional, logger.Logger injection; defaults to logger.Default()
+    pam.WithFailureMode(enums.FailureModeStrict), // optional; enums is from the Core SDK
 )
 ```
 
@@ -190,14 +205,23 @@ provider, err := pam.NewIDaaSPamAlibabaCloudCredentialsProvider(
 - **Multi-instance**: The package-level constructors (`GetAlibabaCloudCredentialsProvider`, etc.) read from the Core SDK process-wide singleton (initialized via `factory.Init` / `factory.InitWithConfig`), which holds a single IDaaS instance config. To use multiple IDaaS instances/roles in one process, construct each provider with the full-arg `NewIDaaSPamAlibabaCloudCredentialsProvider(With*...)`.
 - **PAM hang stall bound**: A cache-miss (or stale-window) refresh runs the full chain — OIDC token fetch plus the PAM HTTP call. The call is segmented by `WithConnectTimeout`/`WithReadTimeout` (defaults 5s/10s) and the whole refresh is capped by the Core SDK async-refresh timeout (2 minutes by default); singleflight merges concurrent refreshes into one PAM call, and `GetStsCredentialWithContext(ctx)` lets callers stop waiting early (the refresh keeps running in the background). For high-QPS apps, shorter timeouts bound the worst-case per-request stall.
 - **Clock skew**: The 1/5 stale-degrade buffer also absorbs modest clock skew between the client and PAM. Large skew may shift the refresh point; keep NTP healthy.
-- **Failure semantics**: If a refresh fails while a still-valid cached credential exists (within the 1/5 stale window, i.e. StaleTime→ExpiresAt), the provider serves the cached one and emits a `logger.Warn` via the injected `logger.Logger` (`WithLogger`; defaults to the Core SDK's one-shot stderr hint — set `logger.SetDefault` or pass `WithLogger` for persistent observability). Once the cached STS truly expires (buffer exhausted under prolonged PAM outage), `GetCredential` returns a `CredentialError` (fail-fast) instead of an expired credential.
+- **Failure semantics**: Default and explicit `LENIENT` use the same policy and permit fallback only to a still-valid cached credential after a refresh failure. `WithFailureMode(enums.FailureModeStrict)` propagates failures in the waiting phase. Without valid cached credentials, refresh errors retain their sanitized types and PAM error codes. `CredentialExpired` identifies expired credential responses or credentials that expire before delivery. Core Token failure-mode settings do not configure the STS cache. Refresh diagnostics use the injected logger.
+- **Expiration and snapshots**: The parent `accessCredentialExpiresAt` (Unix seconds) and STS `expiration` are validated when present; the earlier deadline governs refresh and hard expiry. Invalid supplied fields are rejected. `GetStsCredential` returns an independent snapshot that callers may modify without changing the cache.
+
+## User-Agent
+
+Requests made by this adapter to IDaaS PAM include `idaas-go-core-sdk/<core-version>` and `idaas-go-akless-alibabacloud-adapter/<adapter-version>`. Each version comes from its own module build metadata, or an explicit `-ldflags -X` stamp; local source replacements use `0.0.0-dev`.
+
+The convenience factory inherits Core's hostname switch/alias, application name/version, and deployment label. Advanced constructors accept `WithUserAgentConfiguration(*config.HttpConfiguration)` from the Core config package; this option affects only User-Agent metadata. Existing timeout and TLS options retain their meanings. The header is validated and frozen during construction, including when a custom HTTP client is used.
+
+These are direct PAM REST calls, so they do not add an unused `idaas-go-pam-client-sdk` identifier. Core's own Token requests retain the Core identifier; cloud service SDKs continue to control their own request headers.
 
 ## Environment Variables
 
 | Variable | Description |
 |----------|-------------|
 | `CLOUD_IDAAS_CONFIG_PATH` | Path to the IDaaS configuration file. Defaults to `~/.cloud_idaas/client-config.json` |
-| `CLOUD_IDAAS_CLIENT_SECRET` | Default client-secret env var (Core SDK default for `client_secret*` auth methods). The actual variable name is config-driven via `clientSecretEnvVarName` — this repo's `samples/cloud_idaas.json` and integration flow use `IDAAS_CLIENT_SECRET` |
+| `CLOUD_IDAAS_CLIENT_SECRET` | Used by Core’s explicit `LoadFromEnv()` configuration loader. File-based configuration must set `authnConfiguration.clientSecretEnvVarName`; `samples/cloud_idaas.json` names `IDAAS_CLIENT_SECRET` |
 | `ALIBABA_CLOUD_ROLE_ARN` | Cloud-account-role ARN (`acs:ram::<uid>:role/<name>`). Used as a fallback when `roleArn` is not passed to a constructor — aligned with the Java/Python adapters' `roleArn` env-var fallback |
 
 ## Support and Feedback

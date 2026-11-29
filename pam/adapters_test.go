@@ -17,17 +17,17 @@ import (
 	"github.com/cloud-idaas/idaas-go-core-sdk/provider"
 )
 
-// initCoreFactoryForTest 用最小合法配置初始化核心 SDK Factory 单例。
-// 仅用于覆盖零参工厂路径的构造逻辑；不触发任何网络调用。
-//
-// authnMethod 用 client_secret_post + clientSecretEnvVarName：核心 SDK v0.1.0-beta.1 删除了
-// TokenAuthnMethodNone（"none" 即 public client，任何能访问 token endpoint 的进程都能冒用
-// clientId，故改为直接拒绝启动）。clientSecretEnvVarName 只是环境变量**名**，测试无需真设该
-// 变量——只要不发起取令牌的网络调用即可。
+// initCoreFactoryForTest uses an explicit token endpoint fixture for synchronous init.
 func initCoreFactoryForTest(t *testing.T) {
 	t.Helper()
+	factory.Reset()
+	t.Cleanup(factory.Reset)
+	t.Setenv("IDAAS_TEST_CLIENT_SECRET", "fixture-secret")
+	//nolint:staticcheck // Core exposes custom transport injection only through the instance API.
+	factory.GetInstance().WithHttpClient(&fakeHttpClient{resp: &domain.HttpResponse{StatusCode: 200, Body: []byte(`{"access_token":"fixture","token_type":"Bearer","expires_in":3600}`)}})
 	cfg := &config.IDaaSClientConfig{
 		ClientId:             "client-test",
+		Scope:                "a|read",
 		InstanceId:           "inst-test",
 		IssuerEndpoint:       "https://example.com/issuer",
 		TokenEndpoint:        "https://example.com/token",
