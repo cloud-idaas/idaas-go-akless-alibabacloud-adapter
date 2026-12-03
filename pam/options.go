@@ -19,6 +19,7 @@ type CredentialsProviderOption func(*credentialsProviderConfig)
 
 // credentialsProviderConfig 是 functional option（CredentialsProviderOption）的内部配置载体。
 type credentialsProviderConfig struct {
+	durationSeconds        *int
 	developerApiEndpoint   string
 	idaasInstanceId        string
 	credentialProvider     provider.IDaaSCredentialProvider // spec F-AKLESS-CORE-02 的主参数
@@ -83,6 +84,14 @@ func WithIdaasInstanceId(instanceId string) CredentialsProviderOption {
 func WithRoleArn(roleArn string) CredentialsProviderOption {
 	return func(c *credentialsProviderConfig) {
 		c.roleArn = roleArn
+	}
+}
+
+// WithDurationSeconds requests a PAM STS lifetime of 900 to 43200 seconds.
+// Omit this option to use the service default.
+func WithDurationSeconds(seconds int) CredentialsProviderOption {
+	return func(c *credentialsProviderConfig) {
+		c.durationSeconds = &seconds
 	}
 }
 

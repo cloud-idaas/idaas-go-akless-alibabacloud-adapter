@@ -30,23 +30,37 @@ func fromCoreFactory() (endpoint, instanceId string, credProvider provider.IDaaS
 // ALIBABA_CLOUD_ROLE_ARN（constants.RoleArnEnvVar，对齐 Java/Python）。多实例等高级
 // 场景请用全参构造器 NewIDaaSPamAlibabaCloudCredentialsProvider(With*...)。
 func GetAlibabaCloudCredentialsProvider(roleArn string) (*IDaaSPamAlibabaCloudCredentialsProvider, error) {
+	return GetAlibabaCloudCredentialsProviderWithOptions(roleArn)
+}
+
+// GetAlibabaCloudCredentialsProviderWithOptions 需要先初始化 Core SDK 工厂并配置 PAM 端点和实例 ID。
+// options 在 Core 配置和 roleArn 之后应用，可以覆盖这些值。WithDurationSeconds 可指定 STS 有效期。
+// 无需 Core 工厂时，使用 NewIDaaSPamAlibabaCloudCredentialsProvider。
+func GetAlibabaCloudCredentialsProviderWithOptions(roleArn string, options ...CredentialsProviderOption) (*IDaaSPamAlibabaCloudCredentialsProvider, error) {
 	endpoint, instanceId, credProvider, err := fromCoreFactory()
 	if err != nil {
 		return nil, err
 	}
-	return NewIDaaSPamAlibabaCloudCredentialsProvider(
+	defaults := []CredentialsProviderOption{
 		WithCredentialProvider(credProvider),
 		WithDeveloperApiEndpoint(endpoint),
 		WithIdaasInstanceId(instanceId),
 		WithRoleArn(roleArn),
 		WithUserAgentConfiguration(factory.GetHttpConfig()),
-	)
+	}
+	return NewIDaaSPamAlibabaCloudCredentialsProvider(append(defaults, options...)...)
 }
 
 // GetOSSV1CredentialsProvider 创建 OSS V1 SDK CredentialsProvider（便捷入口）。
 // roleArn 留空时回退到环境变量 ALIBABA_CLOUD_ROLE_ARN（见 GetAlibabaCloudCredentialsProvider）。
 func GetOSSV1CredentialsProvider(roleArn string) (*IDaaSPamOSSV1CredentialsProvider, error) {
-	core, err := GetAlibabaCloudCredentialsProvider(roleArn)
+	return GetOSSV1CredentialsProviderWithOptions(roleArn)
+}
+
+// GetOSSV1CredentialsProviderWithOptions 创建支持自定义 STS 请求选项的 OSS V1 凭证提供者。
+// 配置来源和选项优先级与 GetAlibabaCloudCredentialsProviderWithOptions 相同。
+func GetOSSV1CredentialsProviderWithOptions(roleArn string, options ...CredentialsProviderOption) (*IDaaSPamOSSV1CredentialsProvider, error) {
+	core, err := GetAlibabaCloudCredentialsProviderWithOptions(roleArn, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +70,13 @@ func GetOSSV1CredentialsProvider(roleArn string) (*IDaaSPamOSSV1CredentialsProvi
 // GetOSSV2CredentialsProvider 创建 OSS V2 SDK CredentialsProvider（便捷入口）。
 // roleArn 留空时回退到环境变量 ALIBABA_CLOUD_ROLE_ARN（见 GetAlibabaCloudCredentialsProvider）。
 func GetOSSV2CredentialsProvider(roleArn string) (*IDaaSPamOSSV2CredentialsProvider, error) {
-	core, err := GetAlibabaCloudCredentialsProvider(roleArn)
+	return GetOSSV2CredentialsProviderWithOptions(roleArn)
+}
+
+// GetOSSV2CredentialsProviderWithOptions 创建支持自定义 STS 请求选项的 OSS V2 凭证提供者。
+// 配置来源和选项优先级与 GetAlibabaCloudCredentialsProviderWithOptions 相同。
+func GetOSSV2CredentialsProviderWithOptions(roleArn string, options ...CredentialsProviderOption) (*IDaaSPamOSSV2CredentialsProvider, error) {
+	core, err := GetAlibabaCloudCredentialsProviderWithOptions(roleArn, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +86,13 @@ func GetOSSV2CredentialsProvider(roleArn string) (*IDaaSPamOSSV2CredentialsProvi
 // GetSLSCredentialsProvider 创建 SLS SDK CredentialsProvider（便捷入口）。
 // roleArn 留空时回退到环境变量 ALIBABA_CLOUD_ROLE_ARN（见 GetAlibabaCloudCredentialsProvider）。
 func GetSLSCredentialsProvider(roleArn string) (*IDaaSPamSLSCredentialsProvider, error) {
-	core, err := GetAlibabaCloudCredentialsProvider(roleArn)
+	return GetSLSCredentialsProviderWithOptions(roleArn)
+}
+
+// GetSLSCredentialsProviderWithOptions 创建支持自定义 STS 请求选项的 SLS 凭证提供者。
+// 配置来源和选项优先级与 GetAlibabaCloudCredentialsProviderWithOptions 相同。
+func GetSLSCredentialsProviderWithOptions(roleArn string, options ...CredentialsProviderOption) (*IDaaSPamSLSCredentialsProvider, error) {
+	core, err := GetAlibabaCloudCredentialsProviderWithOptions(roleArn, options...)
 	if err != nil {
 		return nil, err
 	}

@@ -39,7 +39,7 @@ func main() {
 	}
 
 	// 2. Create OSS V2 credentials provider via the package-level constructor.
-	credProvider, err := pam.GetOSSV2CredentialsProvider(roleArn)
+	credProvider, err := pam.GetOSSV2CredentialsProviderWithOptions(roleArn, pam.WithDurationSeconds(1800))
 	if err != nil {
 		log.Fatalf("Failed to create OSS V2 credentials provider: %v", err)
 	}

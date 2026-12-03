@@ -120,7 +120,7 @@ func main() {
     }
 
     // 2. Create OSS V1 credentials provider
-    credProvider, err := pam.GetOSSV1CredentialsProvider("acs:ram::<uid>:role/<name>")
+    credProvider, err := pam.GetOSSV1CredentialsProviderWithOptions("acs:ram::<uid>:role/<name>", pam.WithDurationSeconds(1800))
     if err != nil {
         log.Fatalf("Failed to create provider: %v", err)
     }
@@ -150,7 +150,7 @@ func main() {
 ```go
 // GetAlibabaCloudCredentialsProvider implements credentials.Credential,
 // usable with any Alibaba Cloud SDK client that accepts credentials.Credential.
-provider, err := pam.GetAlibabaCloudCredentialsProvider("acs:ram::<uid>:role/<name>")
+provider, err := pam.GetAlibabaCloudCredentialsProviderWithOptions("acs:ram::<uid>:role/<name>", pam.WithDurationSeconds(1800))
 model, _ := provider.GetCredential()
 // *credentials.CredentialModel with AccessKeyId / AccessKeySecret / SecurityToken
 ```
@@ -191,6 +191,7 @@ provider, err := pam.NewIDaaSPamAlibabaCloudCredentialsProvider(
     pam.WithDeveloperApiEndpoint("pam.example.com"),  // scheme preserved (http/https kept; no scheme defaults to https)
     pam.WithIdaasInstanceId("your-instance-id"),
     pam.WithRoleArn("acs:ram::<uid>:role/<name>"),
+    // pam.WithDurationSeconds(3600), // Optional, 900 to 43200 seconds. Omit to use the service default.
     pam.WithOidcTokenProvider(oidcProvider),  // optional, direct OIDC source (takes precedence over WithCredentialProvider)
     pam.WithConnectTimeout(5000),  // optional, default 5000ms
     pam.WithReadTimeout(10000),    // optional, default 10000ms

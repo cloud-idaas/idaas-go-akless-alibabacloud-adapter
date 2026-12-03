@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -18,6 +20,55 @@ import (
 )
 
 // --- fakes ---
+
+func TestOptionalDurationSeconds(t *testing.T) {
+	body := pamSuccessBody(time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	for _, tt := range []struct {
+		name   string
+		option CredentialsProviderOption
+		want   string
+	}{
+		{"omitted", nil, ""},
+		{"minimum", WithDurationSeconds(900), "900"},
+		{"explicit-hour", WithDurationSeconds(3600), "3600"},
+		{"maximum", WithDurationSeconds(43200), "43200"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				query := r.URL.Query()
+				if query.Has("durationSeconds") != (tt.want != "") || query.Get("durationSeconds") != tt.want {
+					t.Errorf("durationSeconds = %v, want %q", query["durationSeconds"], tt.want)
+				}
+				_, _ = w.Write(body)
+			}))
+			defer server.Close()
+			opts := []CredentialsProviderOption{
+				WithDeveloperApiEndpoint(server.URL), WithIdaasInstanceId("instance"),
+				WithRoleArn("role"), WithOidcTokenProvider(&fakeOidcTokenProvider{token: "oidc"}),
+			}
+			if tt.option != nil {
+				opts = append(opts, tt.option)
+			}
+			p, err := NewIDaaSPamAlibabaCloudCredentialsProvider(opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			if _, err := p.GetStsCredential(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, seconds := range []int{0, 899, 43201} {
+		_, err := NewIDaaSPamAlibabaCloudCredentialsProvider(
+			WithDeveloperApiEndpoint("https://example.test"), WithIdaasInstanceId("instance"),
+			WithRoleArn("role"), WithOidcTokenProvider(&fakeOidcTokenProvider{}), WithDurationSeconds(seconds),
+		)
+		if err == nil {
+			t.Errorf("accepted invalid duration %d", seconds)
+		}
+	}
+}
 
 type fakeOidcTokenProvider struct {
 	token   string

@@ -37,7 +37,7 @@ func main() {
 	}
 
 	// 2. Create generic credentials provider via the package-level constructor.
-	credProvider, err := pam.GetAlibabaCloudCredentialsProvider(roleArn)
+	credProvider, err := pam.GetAlibabaCloudCredentialsProviderWithOptions(roleArn, pam.WithDurationSeconds(1800))
 	if err != nil {
 		log.Fatalf("Failed to create credentials provider: %v", err)
 	}

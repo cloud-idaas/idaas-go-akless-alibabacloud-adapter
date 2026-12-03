@@ -44,7 +44,7 @@ func main() {
 	}
 
 	// 2. Create OSS V1 credentials provider via the package-level constructor.
-	credProvider, err := pam.GetOSSV1CredentialsProvider(roleArn)
+	credProvider, err := pam.GetOSSV1CredentialsProviderWithOptions(roleArn, pam.WithDurationSeconds(1800), pam.WithPreflight())
 	if err != nil {
 		log.Fatalf("Failed to create OSS V1 credentials provider: %v", err)
 	}

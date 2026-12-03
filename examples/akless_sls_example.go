@@ -37,7 +37,7 @@ func main() {
 	}
 
 	// 2. Create SLS credentials provider via the package-level constructor.
-	credProvider, err := pam.GetSLSCredentialsProvider(roleArn)
+	credProvider, err := pam.GetSLSCredentialsProviderWithOptions(roleArn, pam.WithDurationSeconds(1800))
 	if err != nil {
 		log.Fatalf("Failed to create SLS credentials provider: %v", err)
 	}

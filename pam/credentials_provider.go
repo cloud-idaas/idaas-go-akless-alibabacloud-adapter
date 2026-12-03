@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -39,6 +40,7 @@ import (
 // 同步刷新，首个请求执行、其余并发请求由 singleflight 合并等待）、ExpiresAt=STS 真实
 // 过期时间。默认 LENIENT 在刷新失败时允许回退到未过期缓存；STRICT 传播等待刷新失败。
 type IDaaSPamAlibabaCloudCredentialsProvider struct {
+	durationSeconds      *int
 	roleArn              string
 	oidcToken            atomic.Value // 最近一次使用的 OIDC Token，供 GetOIDCToken() 暴露
 	oidcTokenProvider    provider.OidcTokenProvider
@@ -76,6 +78,12 @@ func NewIDaaSPamAlibabaCloudCredentialsProvider(opts ...CredentialsProviderOptio
 		return nil, sdkerrors.NewConfigError(constants.InvalidParameter, "failureMode must be STRICT or LENIENT", nil)
 	}
 
+	const minDurationSeconds, maxDurationSeconds = 900, 43200
+	if cfg.durationSeconds != nil && (*cfg.durationSeconds < minDurationSeconds || *cfg.durationSeconds > maxDurationSeconds) {
+		message := fmt.Sprintf("durationSeconds must be between %d and %d, got %d",
+			minDurationSeconds, maxDurationSeconds, *cfg.durationSeconds)
+		return nil, sdkerrors.NewConfigError(constants.InvalidParameter, message, nil)
+	}
 	if cfg.roleArn == "" {
 		// 未显式传入 roleArn 时，从环境变量兜底（对齐 Java/Python 适配层）。
 		cfg.roleArn = os.Getenv(constants.RoleArnEnvVar)
@@ -118,6 +126,7 @@ func NewIDaaSPamAlibabaCloudCredentialsProvider(opts ...CredentialsProviderOptio
 	}
 	p := &IDaaSPamAlibabaCloudCredentialsProvider{
 		userAgent:            userAgent,
+		durationSeconds:      cfg.durationSeconds,
 		roleArn:              cfg.roleArn,
 		oidcTokenProvider:    oidcTokenProvider,
 		connectTimeout:       cfg.connectTimeout,
@@ -285,6 +294,9 @@ func (p *IDaaSPamAlibabaCloudCredentialsProvider) refreshCredential(
 	// 2. 构建 PAM 请求：GET {endpoint}{path}?cloudAccountRoleExternalId={roleArn}
 	queryParams := url.Values{}
 	queryParams.Set(constants.CloudAccountRoleExternalId, p.roleArn)
+	if p.durationSeconds != nil {
+		queryParams.Set(constants.DurationSeconds, strconv.Itoa(*p.durationSeconds))
+	}
 
 	requestURL := p.developerApiEndpoint + p.developerApiPath
 	headers := map[string]string{

@@ -118,7 +118,7 @@ func main() {
     }
 
     // 2. 创建 OSS V1 凭证提供者
-    credProvider, err := pam.GetOSSV1CredentialsProvider("acs:ram::<uid>:role/<name>")
+    credProvider, err := pam.GetOSSV1CredentialsProviderWithOptions("acs:ram::<uid>:role/<name>", pam.WithDurationSeconds(1800))
     if err != nil {
         log.Fatalf("创建 provider 失败: %v", err)
     }
@@ -148,7 +148,7 @@ func main() {
 ```go
 // GetAlibabaCloudCredentialsProvider 实现 credentials.Credential，
 // 可用于任何接受 credentials.Credential 的阿里云 SDK 客户端。
-provider, err := pam.GetAlibabaCloudCredentialsProvider("acs:ram::<uid>:role/<name>")
+provider, err := pam.GetAlibabaCloudCredentialsProviderWithOptions("acs:ram::<uid>:role/<name>", pam.WithDurationSeconds(1800))
 model, _ := provider.GetCredential()
 // *credentials.CredentialModel，含 AccessKeyId / AccessKeySecret / SecurityToken
 ```
@@ -189,6 +189,7 @@ provider, err := pam.NewIDaaSPamAlibabaCloudCredentialsProvider(
     pam.WithDeveloperApiEndpoint("pam.example.com"),  // scheme 保留（http/https 原样保留，无协议默认 https）
     pam.WithIdaasInstanceId("your-instance-id"),
     pam.WithRoleArn("acs:ram::<uid>:role/<name>"),
+    // pam.WithDurationSeconds(3600), // 可选，900 至 43200 秒。省略时使用服务端默认值。
     pam.WithOidcTokenProvider(oidcProvider),  // 可选，直接注入 OIDC Token 来源（优先于 WithCredentialProvider）
     pam.WithConnectTimeout(5000),  // 可选，默认 5000ms
     pam.WithReadTimeout(10000),    // 可选，默认 10000ms

@@ -3,6 +3,8 @@ package pam
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
@@ -69,6 +71,72 @@ func TestFactory_PackageLevelGetters(t *testing.T) {
 		t.Errorf("GetSLSCredentialsProvider: %v", err)
 	} else if p == nil {
 		t.Error("expected non-nil")
+	}
+}
+
+func TestFactoryWithOptionsSendsDuration(t *testing.T) {
+	initCoreFactoryForTest(t)
+	role := "acs:ram::123:role/demo"
+	body := pamSuccessBody(time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	requests := make(chan string, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.URL.Query().Get("durationSeconds")
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	options := []CredentialsProviderOption{WithDeveloperApiEndpoint(server.URL), WithDurationSeconds(1800)}
+
+	defaultProvider, err := GetAlibabaCloudCredentialsProvider(role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer defaultProvider.Close()
+	if defaultProvider.durationSeconds != nil {
+		t.Fatal("the original factory should use the PAM default")
+	}
+
+	generic, err := GetAlibabaCloudCredentialsProviderWithOptions(role, options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer generic.Close()
+	if _, err := generic.GetStsCredential(); err != nil {
+		t.Fatal(err)
+	}
+
+	ossV1, err := GetOSSV1CredentialsProviderWithOptions(role, options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ossV1.provider.Close()
+	if _, err := ossV1.GetCredentialsE(); err != nil {
+		t.Fatal(err)
+	}
+
+	ossV2, err := GetOSSV2CredentialsProviderWithOptions(role, options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ossV2.provider.Close()
+	if _, err := ossV2.GetCredentials(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	sls, err := GetSLSCredentialsProviderWithOptions(role, options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sls.provider.Close()
+	if _, err := sls.GetCredentials(); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 4 {
+		t.Fatalf("PAM calls = %d, want 4", len(requests))
+	}
+	for i := 0; i < 4; i++ {
+		if duration := <-requests; duration != "1800" {
+			t.Errorf("PAM call %d: durationSeconds = %q, want 1800", i+1, duration)
+		}
 	}
 }
 

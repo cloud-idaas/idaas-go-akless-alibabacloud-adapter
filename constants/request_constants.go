@@ -11,4 +11,8 @@ const (
 
 	// CloudAccountRoleExternalId 查询参数名，值为云账号角色的外部标识（roleArn）。
 	CloudAccountRoleExternalId = "cloudAccountRoleExternalId"
+
+	// DurationSeconds 是三云 PAM 接口共用的可选有效期参数，单位为秒。
+	// 省略时使用服务端默认值。
+	DurationSeconds = "durationSeconds"
 )
