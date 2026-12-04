@@ -1,7 +1,8 @@
-package pam
+package credentialprovider
 
 import (
 	"context"
+	"errors"
 
 	"github.com/cloud-idaas/idaas-go-core-sdk/provider"
 )
@@ -31,6 +32,9 @@ func (a *oidcTokenAdapter) GetOidcTokenWithContext(ctx context.Context) (string,
 	cred, err := a.credProvider.GetCredentialWithContext(ctx)
 	if err != nil {
 		return "", err
+	}
+	if nonNilCredential(cred) == nil {
+		return "", errors.New("Core credential provider returned no credential")
 	}
 	return cred.GetAccessToken(), nil
 }

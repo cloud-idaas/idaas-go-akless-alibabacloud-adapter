@@ -24,26 +24,47 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.ref }}
           persist-credentials: false
 
       - name: Validate release version
         id: version
-        run: sh scripts/release-version.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+        run: |
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sh scripts/release-version.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27.4"
-          cache: true
+          cache: false
+
+      - name: Verify tagged module in a clean consumer
+        env:
+          GOPROXY: https://proxy.golang.org
+          GONOPROXY: none
+          GOPRIVATE: ""
+          GOSUMDB: sum.golang.org
+          GONOSUMDB: none
+        run: sh scripts/verify-release.sh "$GITHUB_REF_NAME"
 
       - name: Build examples (cross-platform)
+        env:
+          GOWORK: "off"
+          GOMODCACHE: ${{ runner.temp }}/release-build-modules
         run: bash scripts/build_examples_all.sh
+
+      - name: Package tagged binaries with their licenses
+        env:
+          GOWORK: "off"
+          GOMODCACHE: ${{ runner.temp }}/release-build-modules
+        run: python3 scripts/package-release-examples.py "$GITHUB_REF_NAME" "$RUNNER_TEMP/release-assets" bin/*/*
 
       - name: Upload release examples
         uses: actions/upload-artifact@v4
         with:
           name: release-examples
-          path: bin/
+          path: ${{ runner.temp }}/release-assets/*.zip
           if-no-files-found: error
 
   release:
@@ -57,7 +78,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: release-examples
-          path: bin/
+          path: release-assets/
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
@@ -66,5 +87,4 @@ jobs:
           prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
           generate_release_notes: true
           fail_on_unmatched_files: true
-          files: |
-            bin/*/*
+          files: release-assets/*.zip

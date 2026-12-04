@@ -4,7 +4,7 @@
 //
 // Prerequisites:
 //  1. Configure idaas-go-core-sdk (config file with PAM scope, e.g.
-//     "urn:cloud:idaas:pam|cloud_account_role:obtain_access_credential").
+//     "urn:cloud:idaas:pam|.all").
 //  2. Ensure the PAM cloud-account-role has OSS permissions on the target bucket.
 //  3. Set env vars:
 //     ALIBABA_CLOUD_ROLE_ARN       - cloud account role external id (e.g. acs:ram::<uid>:role/<name>)
@@ -20,7 +20,8 @@ import (
 
 	"github.com/aliyun/aliyun-oss-go-sdk/oss"
 
-	"github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/pam"
+	"github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/ossv1"
+	"github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider"
 	idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
 	"github.com/cloud-idaas/idaas-go-core-sdk/factory"
 )
@@ -44,10 +45,11 @@ func main() {
 	}
 
 	// 2. Create OSS V1 credentials provider via the package-level constructor.
-	credProvider, err := pam.GetOSSV1CredentialsProviderWithOptions(roleArn, pam.WithDurationSeconds(1800), pam.WithPreflight())
+	credProvider, err := ossv1.New(roleArn, provider.WithDurationSeconds(1800), provider.WithPreflight())
 	if err != nil {
 		log.Fatalf("Failed to create OSS V1 credentials provider: %v", err)
 	}
+	defer credProvider.Close()
 
 	// 3. Create OSS V1 client with akless credentials.
 	client, err := oss.New(endpoint, "", "",

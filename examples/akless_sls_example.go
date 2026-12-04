@@ -15,7 +15,8 @@ import (
 
 	sls "github.com/aliyun/aliyun-log-go-sdk"
 
-	"github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/pam"
+	"github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider"
+	slsadapter "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/sls"
 	idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
 	"github.com/cloud-idaas/idaas-go-core-sdk/factory"
 )
@@ -37,10 +38,11 @@ func main() {
 	}
 
 	// 2. Create SLS credentials provider via the package-level constructor.
-	credProvider, err := pam.GetSLSCredentialsProviderWithOptions(roleArn, pam.WithDurationSeconds(1800))
+	credProvider, err := slsadapter.New(roleArn, provider.WithDurationSeconds(1800))
 	if err != nil {
 		log.Fatalf("Failed to create SLS credentials provider: %v", err)
 	}
+	defer credProvider.Close()
 
 	// 3. Create SLS client with akless credentials.
 	client := (&sls.Client{Endpoint: endpoint}).WithCredentialsProvider(credProvider)

@@ -5,15 +5,21 @@ All notable changes to this project are documented here.
 ## [Unreleased]
 
 ### Added
+- Use the `ossv1`, `ossv2` and `sls` packages for service-specific credentials without importing unrelated cloud SDKs.
 - `WithUserAgentConfiguration(*config.HttpConfiguration)` configures adapter User-Agent metadata. Convenience constructors inherit the Core SDK settings.
 - `WithFailureMode(enums.FailureModeStrict)` opts the STS cache into strict refresh failures; existing callers retain LENIENT fallback.
 
 ### Changed
-- Upgrade `idaas-go-core-sdk` to `v0.1.0-beta.2` and include its published module checksums.
+- Upgrade the required `idaas-go-core-sdk` version to `v0.1.0-beta.4`.
+- `GetOIDCToken()` is deprecated and returns an empty string. Obtain tokens directly from the configured Core credential provider when needed.
+- Use the `provider` package for generic credentials without compiling OSS or SLS. The `pam` constructors remain available.
 - Set the SLS dependency baseline to `aliyun-log-go-sdk v0.1.69`, retaining Go 1.22 compatibility and the existing credentials-provider interface.
 - PAM requests identify both the Core SDK and this adapter with their independent module versions.
 
 ### Fixed
+
+- Handle an already-expired credential in a successful PAM response using `ExpiredPamCredential` (previously `CredentialExpired`).
+- Validate the effective PAM endpoint after applying constructor options, including explicit options supplied to a Core-backed factory.
 - Sanitize ECS integration-test failures and require the expected missing-role business error. Enforce successful SLS operations when an endpoint is explicitly configured; permission-denial probes remain limited to the default endpoint mode.
 - Unify default and explicit LENIENT cache behavior. Preserve sanitized refresh errors when no valid cached credential is available, and consistently wrap caller cancellation/deadlines as `CacheError(ClientRequestCanceled)` with context sentinel identity.
 - Correct configuration-file secret-variable instructions, Go/SLS version documentation, and date-parser comments.

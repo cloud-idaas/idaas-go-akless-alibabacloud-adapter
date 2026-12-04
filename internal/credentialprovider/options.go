@@ -1,4 +1,4 @@
-package pam
+package credentialprovider
 
 import (
 	"github.com/cloud-idaas/idaas-go-core-sdk/config"
@@ -22,6 +22,8 @@ type credentialsProviderConfig struct {
 	durationSeconds        *int
 	developerApiEndpoint   string
 	idaasInstanceId        string
+	requireHTTPS           bool
+	credentialSourceSet    bool
 	credentialProvider     provider.IDaaSCredentialProvider // spec F-AKLESS-CORE-02 的主参数
 	oidcTokenProvider      provider.OidcTokenProvider       // 高级/测试注入；设置后优先于 credentialProvider
 	roleArn                string
@@ -47,7 +49,8 @@ func WithFailureMode(mode enums.FailureMode) CredentialsProviderOption {
 // 适配层内部通过 oidcTokenAdapter 从中提取 AccessToken 作为 PAM 的 Bearer Token。
 func WithCredentialProvider(p provider.IDaaSCredentialProvider) CredentialsProviderOption {
 	return func(c *credentialsProviderConfig) {
-		c.credentialProvider = p
+		c.credentialProvider = nonNilCredential(p)
+		c.credentialSourceSet = true
 	}
 }
 
@@ -55,7 +58,8 @@ func WithCredentialProvider(p provider.IDaaSCredentialProvider) CredentialsProvi
 // 设置后优先于 WithCredentialProvider。
 func WithOidcTokenProvider(p provider.OidcTokenProvider) CredentialsProviderOption {
 	return func(c *credentialsProviderConfig) {
-		c.oidcTokenProvider = p
+		c.oidcTokenProvider = nonNilCredential(p)
+		c.credentialSourceSet = true
 	}
 }
 

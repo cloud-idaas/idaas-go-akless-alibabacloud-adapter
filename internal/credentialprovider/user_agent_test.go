@@ -1,4 +1,4 @@
-package pam
+package credentialprovider
 
 import (
 	"context"

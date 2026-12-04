@@ -33,3 +33,9 @@ func (c *AlibabaCloudStsCredential) GetSecurityToken() string {
 func (c *AlibabaCloudStsCredential) GetExpiration() time.Time {
 	return c.Expiration
 }
+
+// String omits the credential fields from formatted diagnostics.
+func (AlibabaCloudStsCredential) String() string { return "AlibabaCloudStsCredential{redacted}" }
+
+// GoString also redacts Go-syntax formatting.
+func (c AlibabaCloudStsCredential) GoString() string { return c.String() }

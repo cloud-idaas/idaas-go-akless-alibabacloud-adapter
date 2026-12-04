@@ -31,9 +31,7 @@ package pam
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -113,7 +111,9 @@ func requireIntegration(t *testing.T) string {
 			"and export IDAAS_CLIENT_SECRET if the config reads the secret from env", configPath, err)
 	}
 
-	// InitWithConfig 可重复调用：即使同包单元测试初始化过 fake 配置，这里也会用真实配置重建。
+	// InitWithConfig reuses an initialized factory. Isolate this test’s configuration.
+	factory.Reset()
+	t.Cleanup(factory.Reset)
 	if err := factory.InitWithConfig(cfg); err != nil {
 		t.Fatalf("failed to initialize IDaaS core factory: %v", err)
 	}
@@ -126,21 +126,6 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
-}
-
-// redactAK 把 AccessKeyId 脱敏为"前缀 + 长度 + SHA256 前 8 位"，对齐核心 SDK
-// IDaaSCredential.String 的口径：可定位又不泄露原文，避免 AK 片段进入测试日志。
-// （此前用 minInt 截前 8/9 字符前缀，仍属敏感信息泄漏，改为哈希脱敏。）
-func redactAK(ak string) string {
-	if ak == "" {
-		return "(empty)"
-	}
-	prefix := ak
-	if len(prefix) > 4 {
-		prefix = prefix[:4]
-	}
-	h := sha256.Sum256([]byte(ak))
-	return fmt.Sprintf("%s**(len=%d, sha256=%x)", prefix, len(ak), h[:4])
 }
 
 // isOssAuthorizedButDenied 判断 OSS 错误是否为“请求已通过签名认证、仅被 RAM 策略拒绝”。
@@ -192,8 +177,6 @@ func TestIntegration_GenericProvider_GetCredential(t *testing.T) {
 
 	if model.AccessKeyId == nil || *model.AccessKeyId == "" {
 		t.Error("AccessKeyId is empty")
-	} else {
-		t.Logf("AccessKeyId: %s", redactAK(*model.AccessKeyId))
 	}
 	if model.AccessKeySecret == nil || *model.AccessKeySecret == "" {
 		t.Error("AccessKeySecret is empty")
@@ -217,8 +200,8 @@ func TestIntegration_GenericProvider_GetCredential(t *testing.T) {
 	t.Logf("STS expiration: %s (ttl=%s)", sts.Expiration.Format(time.RFC3339),
 		time.Until(sts.Expiration).Round(time.Second))
 
-	if tok := provider.GetOIDCToken(); tok == "" {
-		t.Error("OIDC token should be recorded after a successful refresh")
+	if provider.GetOIDCToken() != "" {
+		t.Fatal("provider exposed the PAM bearer token")
 	}
 }
 
@@ -250,7 +233,7 @@ func TestIntegration_CredentialCache_Reuse(t *testing.T) {
 		t.Errorf("Expiration differs: %v vs %v", first.Expiration, second.Expiration)
 	}
 	if first.AccessKeyId != second.AccessKeyId {
-		t.Errorf("AccessKeyId differs: %q vs %q", first.AccessKeyId, second.AccessKeyId)
+		t.Error("AccessKeyId differs between two consecutive calls")
 	}
 }
 
@@ -299,7 +282,7 @@ func TestIntegration_FullArgOverload(t *testing.T) {
 		t.Fatalf("GetStsCredential: %v", err)
 	}
 	if sts.AccessKeyId == "" || sts.SecurityToken == "" {
-		t.Errorf("unexpected empty credential fields: %+v", sts)
+		t.Error("unexpected empty credential fields")
 	}
 }
 
@@ -325,10 +308,9 @@ func TestIntegration_RoleArnEnvFallback(t *testing.T) {
 		t.Fatalf("GetStsCredential via env-fallback roleArn: %v", err)
 	}
 	if sts.AccessKeyId == "" || sts.SecurityToken == "" {
-		t.Fatalf("unexpected empty credential fields: %+v", sts)
+		t.Fatal("unexpected empty credential fields")
 	}
-	t.Logf("env fallback OK: roleArn from %s, STS AccessKeyId=%s",
-		constants.RoleArnEnvVar, redactAK(sts.AccessKeyId))
+	t.Log("env fallback returned STS credentials")
 }
 
 // TestIntegration_ExplicitRoleArnPrecedence 验证显式 roleArn 优先于环境变量：
@@ -381,18 +363,18 @@ func TestIntegration_OSSV1_ListObjects(t *testing.T) {
 	client, err := ossv1.New(endpoint, "", "",
 		ossv1.AuthVersion(ossv1.AuthV4), ossv1.Region(region), ossv1.SetCredentialsProvider(credProvider))
 	if err != nil {
-		t.Fatalf("create OSS V1 client: %v", err)
+		t.Fatalf("create OSS V1 client: %T", err)
 	}
 
 	// 主模式：指定 bucket 时真实 ListObjects，必须成功。
 	if bucket := os.Getenv("OSS_BUCKET"); bucket != "" {
 		bucketClient, err := client.Bucket(bucket)
 		if err != nil {
-			t.Fatalf("get bucket client: %v", err)
+			t.Fatalf("get bucket client: %T", err)
 		}
 		result, err := bucketClient.ListObjects(ossv1.MaxKeys(100))
 		if err != nil {
-			t.Fatalf("ListObjects(bucket=%s): %v", bucket, err)
+			t.Fatalf("ListObjects(bucket=%s): %T", bucket, err)
 		}
 		t.Logf("OSS V1 ListObjects(bucket=%s) ok, %d objects", bucket, len(result.Objects))
 		return
@@ -405,10 +387,10 @@ func TestIntegration_OSSV1_ListObjects(t *testing.T) {
 		return
 	}
 	if isOssAuthorizedButDenied(err) {
-		t.Logf("probe: request authenticated by OSS, denied by RAM policy (chain validated): %v", err)
+		t.Log("OSS denied the probe operation")
 		return
 	}
-	t.Fatalf("ListBuckets probe (signature/credential broken?): %v", err)
+	t.Fatalf("ListBuckets probe (signature/credential broken?): %T", err)
 }
 
 // --- OSS V2：真实调用 ---
@@ -435,7 +417,7 @@ func TestIntegration_OSSV2_ListObjects(t *testing.T) {
 		result, err := client.ListObjects(context.Background(),
 			&ossv2.ListObjectsRequest{Bucket: ossv2.Ptr(bucket), MaxKeys: 100})
 		if err != nil {
-			t.Fatalf("ListObjects(bucket=%s): %v", bucket, err)
+			t.Fatalf("ListObjects(bucket=%s): %T", bucket, err)
 		}
 		t.Logf("OSS V2 ListObjects(bucket=%s) ok, %d objects", bucket, len(result.Contents))
 		return
@@ -448,10 +430,10 @@ func TestIntegration_OSSV2_ListObjects(t *testing.T) {
 		return
 	}
 	if isOssAuthorizedButDenied(err) {
-		t.Logf("probe: request authenticated by OSS, denied by RAM policy (chain validated): %v", err)
+		t.Log("OSS denied the probe operation")
 		return
 	}
-	t.Fatalf("ListBuckets probe (signature/credential broken?): %v", err)
+	t.Fatalf("ListBuckets probe (signature/credential broken?): %T", err)
 }
 
 // --- SLS：真实调用 ---

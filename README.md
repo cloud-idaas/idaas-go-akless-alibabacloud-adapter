@@ -21,13 +21,12 @@ Go SDK for IDaaS (Identity as a Service) AKless Alibaba Cloud Adapter — Enable
 1. The IDaaS Core SDK obtains an **OIDC Token** (AccessToken) via machine-to-machine authentication
 2. This adapter sends the OIDC Token to the **PAM Developer API** to obtain Alibaba Cloud STS temporary credentials
 3. The temporary credentials are used to authenticate with **Alibaba Cloud services** (OSS V1/V2, SLS, and any service consuming `credentials-go`)
-4. Credentials are **automatically cached and refreshed** before expiration — a background prefetch fires at the 2/3-life point (non-blocking), a synchronous refresh at the 4/5 point, leaving a 1/5 stale-degradation buffer for refresh-failure fallback
+4. A credential read can start background refresh after two thirds of the STS lifetime. From four fifths onward, a read waits for refresh.
 
 ## Features
 
 - **AK-free Authentication**: Uses OIDC Token to obtain Alibaba Cloud STS temporary credentials via IDaaS PAM
 - **Multi-SDK Compatible**: Adapts four credential-provider interfaces — `credentials-go` (generic), OSS V1 SDK, OSS V2 SDK, and SLS SDK
-- **Automatic Credential Refresh**: Built-in credential caching via Core SDK `CachedResultSupplier` with singleflight; background prefetch at the 2/3-life point, synchronous refresh at the 4/5 point with a 1/5 stale-degrade buffer, stale-on-failure degradation
 - **Structured Errors**: All errors are typed (`ClientError`/`ServerError`/`CredentialError`/`ConfigError`) with error codes, supporting `errors.As`
 - **Strict 4xx/5xx Split**: 4xx → `ClientError`, 5xx → `ServerError`. PAM `error`/`code` values pass through unchanged; responses without a usable code fall back to `PamApiError`. Response bodies, server messages and arbitrary external error causes are omitted.
 - **Package-level Constructors & Options**: Idiomatic Go package-level `Get*` functions (single `roleArn` arg, the rest pulled from the initialized Core SDK singleton); functional-options constructor for advanced / multi-instance use
@@ -37,33 +36,27 @@ Go SDK for IDaaS (Identity as a Service) AKless Alibaba Cloud Adapter — Enable
 
 - Go >= 1.22
 - Dependencies:
-  - github.com/cloud-idaas/idaas-go-core-sdk
+  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.0-beta.4
   - github.com/aliyun/credentials-go (generic adapter)
   - github.com/aliyun/aliyun-oss-go-sdk (OSS V1 adapter)
   - github.com/aliyun/alibabacloud-oss-go-sdk-v2 (OSS V2 adapter)
   - github.com/aliyun/aliyun-log-go-sdk v0.1.69 (SLS adapter; Go 1.22-compatible baseline without the affected compress dependency)
 
-> **Dependency scope:** All four cloud-SDK dependencies are declared in one Go module and all
-> adapter implementations live in one `package pam` (mirroring the Java/Python adapters). Importing
-> `pam` therefore transitively pulls in all of them — consistent with the Java/Python adapters,
-> which likewise ship all cloud-SDK deps as mandatory.
+For generic credentials, import `github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider`. Import `ossv1`, `ossv2` or `sls` to build just the selected service SDK. Existing `pam` constructors and their named Go types retain their original package path.
 
-> **Upgrading from Core SDK `v0.1.0-alpha.3`:** if you supply your own implementations of
-> `provider.OidcTokenProvider` / `provider.IDaaSCredentialProvider` (via `WithOidcTokenProvider` /
-> `WithCredentialProvider`), you must additionally implement `GetOidcTokenWithContext(ctx)` /
-> `GetCredentialWithContext(ctx)` — Go has no default methods, so Core SDK beta.1's interface
-> widening is compile-breaking for host-side implementations. A one-line delegation to the existing
-> method (`return x.GetOidcToken()`) is a valid implementation.
+From Core v0.1.0-alpha.3, update custom OIDC providers to implement `GetOidcTokenWithContext(ctx) (string, error)` and custom Core credential providers to implement `GetCredentialWithContext(ctx) (credential.IDaaSCredential, error)`. Pass the context through to the token request so cancellation and deadlines take effect.
 
 ## Installation
 
+Install the OSS V1 package for the quick start. For generic credentials, OSS V2 or SLS, replace `ossv1` with `provider`, `ossv2` or `sls` respectively.
+
 ```bash
-go get github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter
+go get github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/ossv1
 ```
 
 ## Prerequisites
 
-This SDK depends on [idaas-go-core-sdk](https://github.com/cloud-idaas/idaas-go-core-sdk). You need to complete the IDaaS Core SDK initialization before using this adapter.
+Initialize the IDaaS Core factory before using a convenience constructor. With the explicit constructor, supply your own credential source, PAM endpoint, instance ID and role.
 
 1. Add and configure `idaas-go-core-sdk`, refer to [idaas-go-core-sdk README](https://github.com/cloud-idaas/idaas-go-core-sdk/blob/main/README.md) for details.
 
@@ -71,7 +64,7 @@ This SDK depends on [idaas-go-core-sdk](https://github.com/cloud-idaas/idaas-go-
 
    ```json
    {
-       "scope": "urn:cloud:idaas:pam|cloud_account_role:obtain_access_credential"
+       "scope": "urn:cloud:idaas:pam|.all"
    }
    ```
 
@@ -104,7 +97,8 @@ import (
 
     "github.com/aliyun/aliyun-oss-go-sdk/oss"
 
-    "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/pam"
+    "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/ossv1"
+    "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider"
     idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
     "github.com/cloud-idaas/idaas-go-core-sdk/factory"
 )
@@ -120,10 +114,11 @@ func main() {
     }
 
     // 2. Create OSS V1 credentials provider
-    credProvider, err := pam.GetOSSV1CredentialsProviderWithOptions("acs:ram::<uid>:role/<name>", pam.WithDurationSeconds(1800))
+    credProvider, err := ossv1.New("acs:ram::<uid>:role/<name>", provider.WithDurationSeconds(1800))
     if err != nil {
         log.Fatalf("Failed to create provider: %v", err)
     }
+    defer credProvider.Close()
 
     // 3. Create OSS client with akless credentials
     client, err := oss.New("https://oss-cn-hangzhou.aliyuncs.com", "", "",
@@ -147,12 +142,14 @@ func main() {
 
 ### Generic (`credentials-go`)
 
+After initializing the Core factory, create the generic credentials provider.
+
 ```go
-// GetAlibabaCloudCredentialsProvider implements credentials.Credential,
-// usable with any Alibaba Cloud SDK client that accepts credentials.Credential.
-provider, err := pam.GetAlibabaCloudCredentialsProviderWithOptions("acs:ram::<uid>:role/<name>", pam.WithDurationSeconds(1800))
-model, _ := provider.GetCredential()
-// *credentials.CredentialModel with AccessKeyId / AccessKeySecret / SecurityToken
+import "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider"
+
+func genericProvider(roleArn string) (*provider.IDaaSPamAlibabaCloudCredentialsProvider, error) {
+    return provider.GetAlibabaCloudCredentialsProviderWithOptions(roleArn, provider.WithDurationSeconds(1800))
+}
 ```
 
 ## API Reference
@@ -166,9 +163,13 @@ model, _ := provider.GetCredential()
 | `pam.GetOSSV2CredentialsProvider(roleArn)` | `(*IDaaSPamOSSV2CredentialsProvider, error)` | OSS V2 SDK CredentialsProvider |
 | `pam.GetSLSCredentialsProvider(roleArn)` | `(*IDaaSPamSLSCredentialsProvider, error)` | SLS SDK CredentialsProvider |
 
-Each takes a single `roleArn` and pulls `developerApiEndpoint` / `idaasInstanceId` / `credentialProvider` from the initialized Core SDK singleton. An empty `roleArn` falls back to the `ALIBABA_CLOUD_ROLE_ARN` environment variable (aligned with the Java/Python adapters). For explicit full-parameter construction (multi-instance, injected `credentialProvider`, custom timeouts), use the functional-options constructor below — aligned with the Java `Builder` / Python keyword-argument constructors.
+These constructors read the initialized Core configuration. An empty `roleArn` uses `ALIBABA_CLOUD_ROLE_ARN`. Each has a `WithOptions(roleArn, options...)` variant for options such as `WithDurationSeconds`.
+
+The Core-backed factory requires HTTPS unless Core was initialized with `allowInsecureEndpoint` for development. To switch instances, supply a credential source for the target instance. Explicitly passing only a nil source is a configuration error.
 
 ### IDaaSPamAlibabaCloudCredentialsProvider
+
+Use `pam.With…` options with the legacy constructors and `provider.With…` options with the service packages. To share an existing PAM cache with a service package, pass `(*provider.IDaaSPamAlibabaCloudCredentialsProvider)(p)` to its `FromProvider` constructor.
 
 | Method | Return Type | Description |
 |--------|-------------|-------------|
@@ -176,19 +177,19 @@ Each takes a single `roleArn` and pulls `developerApiEndpoint` / `idaasInstanceI
 | `GetStsCredential()` | `(*domain.AlibabaCloudStsCredential, error)` | Returns the raw STS credential |
 | `GetStsCredentialWithContext(ctx)` | `(*domain.AlibabaCloudStsCredential, error)` | Same, but the caller `ctx` can cancel/deadline the wait; cancellation returns `CacheError(ClientRequestCanceled)` while the refresh continues in the background |
 | `GetRoleArn()` | `string` | Returns the cloud-account-role external id |
-| `GetOIDCToken()` | `string` | Returns the last used OIDC token |
+| `GetOIDCToken()` | `string` | Deprecated; returns an empty string. To obtain a token for an operation, call the Core provider’s `GetCredentialWithContext(ctx)`, check the error, then call `GetAccessToken()` on the returned credential. |
 | `GetIdaasInstanceId()` | `string` | Returns the IDaaS instance ID |
 | `GetDeveloperApiEndpoint()` | `string` | Returns the normalized PAM Developer API endpoint |
 | `GetConnectTimeout()` | `int` | Returns the connect timeout (ms) |
 | `GetReadTimeout()` | `int` | Returns the read timeout (ms) |
-| `Close()` | `error` | Releases resources (idempotent; delegates to the underlying supplier close — a no-op effect today — aligned with Java/Python `close()`) |
+| `Close()` | `error` | Releases idle HTTP connections and cache resources. Safe to call repeatedly. |
 
 ### Constructor (Advanced)
 
 ```go
 provider, err := pam.NewIDaaSPamAlibabaCloudCredentialsProvider(
     pam.WithCredentialProvider(credProvider),         // core SDK IDaaSCredentialProvider
-    pam.WithDeveloperApiEndpoint("pam.example.com"),  // scheme preserved (http/https kept; no scheme defaults to https)
+    pam.WithDeveloperApiEndpoint("https://pam.example.com"),
     pam.WithIdaasInstanceId("your-instance-id"),
     pam.WithRoleArn("acs:ram::<uid>:role/<name>"),
     // pam.WithDurationSeconds(3600), // Optional, 900 to 43200 seconds. Omit to use the service default.
@@ -203,17 +204,19 @@ provider, err := pam.NewIDaaSPamAlibabaCloudCredentialsProvider(
 
 ### Operational Notes
 
+Never log a formatted or serialized cloud SDK credential object.
+
 - **Multi-instance**: The package-level constructors (`GetAlibabaCloudCredentialsProvider`, etc.) read from the Core SDK process-wide singleton (initialized via `factory.Init` / `factory.InitWithConfig`), which holds a single IDaaS instance config. To use multiple IDaaS instances/roles in one process, construct each provider with the full-arg `NewIDaaSPamAlibabaCloudCredentialsProvider(With*...)`.
-- **PAM hang stall bound**: A cache-miss (or stale-window) refresh runs the full chain — OIDC token fetch plus the PAM HTTP call. The call is segmented by `WithConnectTimeout`/`WithReadTimeout` (defaults 5s/10s) and the whole refresh is capped by the Core SDK async-refresh timeout (2 minutes by default); singleflight merges concurrent refreshes into one PAM call, and `GetStsCredentialWithContext(ctx)` lets callers stop waiting early (the refresh keeps running in the background). For high-QPS apps, shorter timeouts bound the worst-case per-request stall.
+- A shared refresh obtains an OIDC token and then calls PAM. Use `GetStsCredentialWithContext(ctx)` to bound how long the caller waits.
 - **Clock skew**: The 1/5 stale-degrade buffer also absorbs modest clock skew between the client and PAM. Large skew may shift the refresh point; keep NTP healthy.
-- **Failure semantics**: Default and explicit `LENIENT` use the same policy and permit fallback only to a still-valid cached credential after a refresh failure. `WithFailureMode(enums.FailureModeStrict)` propagates failures in the waiting phase. Without valid cached credentials, refresh errors retain their sanitized types and PAM error codes. `CredentialExpired` identifies expired credential responses or credentials that expire before delivery. Core Token failure-mode settings do not configure the STS cache. Refresh diagnostics use the injected logger.
+- **Failure semantics**: Default and explicit `LENIENT` use the same policy and permit fallback only to a still-valid cached credential after a refresh failure. `WithFailureMode(enums.FailureModeStrict)` propagates failures in the waiting phase. Without valid cached credentials, refresh errors retain their sanitized types and PAM error codes. `ExpiredPamCredential` identifies an already-expired PAM response; `CredentialExpired` indicates expiration before delivery. Core Token failure-mode settings do not configure the STS cache. Refresh diagnostics use the injected logger.
 - **Expiration and snapshots**: The parent `accessCredentialExpiresAt` (Unix seconds) and STS `expiration` are validated when present; the earlier deadline governs refresh and hard expiry. Invalid supplied fields are rejected. `GetStsCredential` returns an independent snapshot that callers may modify without changing the cache.
 
 ## User-Agent
 
 Requests made by this adapter to IDaaS PAM include `idaas-go-core-sdk/<core-version>` and `idaas-go-akless-alibabacloud-adapter/<adapter-version>`. Each version comes from its own module build metadata, or an explicit `-ldflags -X` stamp; local source replacements use `0.0.0-dev`.
 
-The convenience factory inherits Core's hostname switch/alias, application name/version, and deployment label. Advanced constructors accept `WithUserAgentConfiguration(*config.HttpConfiguration)` from the Core config package; this option affects only User-Agent metadata. Existing timeout and TLS options retain their meanings. The header is validated and frozen during construction, including when a custom HTTP client is used.
+The convenience factory inherits Core's hostname switch/alias, application name/version, and deployment label. Advanced constructors accept `WithUserAgentConfiguration(*config.HttpConfiguration)` from the Core config package; this option affects only User-Agent metadata. The header is validated and built during construction.
 
 These are direct PAM REST calls, so they do not add an unused `idaas-go-pam-client-sdk` identifier. Core's own Token requests retain the Core identifier; cloud service SDKs continue to control their own request headers.
 

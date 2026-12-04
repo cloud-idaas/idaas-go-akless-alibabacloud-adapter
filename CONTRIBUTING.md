@@ -15,7 +15,7 @@ cross-language-aligned.
 - **Go >= 1.22**, matching `go.mod`. CI builds and tests on Go 1.22.x
   as well as the development toolchain. Use a supported, patched Go release
   for production.
-- A working checkout of [`idaas-go-core-sdk`](https://github.com/cloud-idaas/idaas-go-core-sdk)
+- Access to [`idaas-go-core-sdk`](https://github.com/cloud-idaas/idaas-go-core-sdk)
   (pinned via `go.mod`; `go mod tidy` will fetch it).
 - Familiarity with the [Core SDK's](https://github.com/cloud-idaas/idaas-go-core-sdk)
   `logger` / `cache` / `errors` / `http` / `factory` packages — this adapter is a
@@ -32,7 +32,7 @@ gofmt -w .
 go vet ./...
 
 # 3. Run the unit tests with coverage (CI enforces >= 80%)
-go test ./... -race -coverprofile=coverage.out -covermode=atomic
+go test ./... -race -coverpkg=./... -coverprofile=coverage.out -covermode=atomic
 go tool cover -func=coverage.out | tail -1
 
 # 4. Build every example (each has its own build tag)
@@ -41,8 +41,11 @@ for ex in generic oss_v1 oss_v2 sls; do
 done
 
 # 5. Vulnerability scan (CI runs this too)
-go install golang.org/x/vuln/cmd/govulncheck@latest
-govulncheck ./...
+# Use the scanner toolchain and version from .github/workflows/ci.yml.
+go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+for ex in generic oss_v1 oss_v2 sls; do
+  go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -tags="example_${ex}" ./examples
+done
 ```
 
 ### Integration tests (opt-in)
@@ -79,18 +82,14 @@ network and server failures fail the test.
 
 - **Go floor.** Keep source and dependencies compatible with Go 1.22. Any
   increase requires an explicit compatibility decision and a CHANGELOG entry.
-- **Cross-language wire contract.** The PAM request path, query parameter names,
-  response field keys, `oidc_role_arn` credential type, and error code values are
-  shared with the Java/Python adapters. They are pinned in
-  [`constants/constants_test.go`](constants/constants_test.go). Changing any value
-  is a breaking wire-protocol change and must be coordinated across all three
-  languages and confirmed against the PAM service.
+- **Compatibility.** Check PAM request paths, query parameters and response fields against
+  the service contract. When changing SDK error codes, coordinate with the other language
+  maintainers and document migration for callers. Run the [contract tests](constants/constants_test.go).
 - **Logger.** Use the injected `p.logger` (or `logger.Default()` fallback), never
   `log/slog` or `fmt.Println` in production code. See `WithLogger`.
 - **No secrets in errors/logs.** Report field names, HTTP status and protocol error
   codes only. Never include response bodies, server messages, invalid field
-  values or arbitrary external error causes, even when truncated. Test logs
-  redact access keys via `redactAK` (SHA-256 prefix).
+  values or arbitrary external error causes, even when truncated. Test logs omit credential values.
 - **Functional options.** New configuration goes through a `With*` option on
   `NewIDaaSPamAlibabaCloudCredentialsProvider`, mirroring the Java `Builder` /
   Python keyword-argument style.
@@ -100,7 +99,7 @@ network and server failures fail the test.
 
 ## Pull requests
 
-1. Branch from `master` (`feature/<topic>` or `fix/<topic>`).
+1. Branch from `main` (`feature/<topic>` or `fix/<topic>`).
 2. Keep changes focused; one concern per PR.
 3. Update `CHANGELOG.md` under `## [Unreleased]` (Keep a Changelog format).
 4. Ensure CI is green: fmt, vet, govulncheck, build, examples (per-tag),
@@ -110,14 +109,15 @@ network and server failures fail the test.
 
 ## Releases
 
-Publish the Core version required by `go.mod` first. Then update and review
-`go.sum`, pass CI on the final revision, and verify independent installation
-with `GOWORK=off` and no local replacements. From a clean clone of the public
-repository, tag the verified public commit with an approved annotated
-`vMAJOR.MINOR.PATCH[-prerelease]` tag and push it to trigger
-[Release](.github/workflows/release.yml). The workflow validates the tag,
-builds the examples and marks prerelease tags accordingly. Verify the published
-module from a clean consumer before announcing it; never move a published tag.
+Publish the Core version required by `go.mod` and review its checksums. Run CI on the public commit intended for release. From its clean checkout, validate the approved canonical Go module tag and push only that annotated tag:
+
+```sh
+sh scripts/release-version.sh "$version"
+git tag -a "$version" "$revision" -m "$version"
+git push origin "refs/tags/$version"
+```
+
+Use `v0.x.y` or `v1.x.y`, optionally with a prerelease suffix such as `-beta.1`. Go rewrites tags containing `+build` metadata. The [release workflow](.github/workflows/release.yml) reruns CI, checks the exact version and the Go module checksum of the checked-out commit using a fresh consumer module and an empty download cache, builds the public packages and attaches one ZIP per example and platform to the GitHub Release. Each ZIP contains the tagged binary, project notices, and the licenses for the linked modules and Go runtime. A prerelease suffix marks the Release as a prerelease. Fix an already published version with a new tag.
 
 ## Security disclosures
 

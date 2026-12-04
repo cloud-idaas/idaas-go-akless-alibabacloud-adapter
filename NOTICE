@@ -15,19 +15,9 @@ limitations under the License.
 
 ================================================================================
 
-This product depends on the following third-party packages. Their licenses are
-compatible with Apache 2.0; users and redistributors must respect each
-package's own license and NOTICE terms.
+The source module uses the dependency versions in go.mod. Among its direct
+dependencies, github.com/aliyun/aliyun-oss-go-sdk and
+github.com/aliyun/aliyun-log-go-sdk use the MIT License.
 
-Direct dependencies (see go.mod for exact versions):
-
-  - github.com/cloud-idaas/idaas-go-core-sdk          — Apache License 2.0
-  - github.com/aliyun/credentials-go                   — Apache License 2.0
-  - github.com/aliyun/aliyun-oss-go-sdk               — Apache License 2.0
-  - github.com/aliyun/alibabacloud-oss-go-sdk-v2       — Apache License 2.0
-  - github.com/aliyun/aliyun-log-go-sdk                — Apache License 2.0
-
-The full transitive dependency graph and license texts are available via:
-
-    go list -m all
-    go mod download && find "$(go env GOMODCACHE)" -name LICENSE
+Each release example ZIP includes the upstream copyright notices and license
+texts for its linked Go modules and the Go runtime in third_party/.

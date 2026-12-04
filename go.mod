@@ -7,7 +7,7 @@ require (
 	github.com/aliyun/aliyun-log-go-sdk v0.1.69
 	github.com/aliyun/aliyun-oss-go-sdk v3.0.2+incompatible
 	github.com/aliyun/credentials-go v1.3.10
-	github.com/cloud-idaas/idaas-go-core-sdk v0.1.0-beta.2
+	github.com/cloud-idaas/idaas-go-core-sdk v0.1.0-beta.4
 )
 
 require (
@@ -28,6 +28,8 @@ require (
 	go.uber.org/atomic v1.5.0 // indirect
 	golang.org/x/lint v0.0.0-20190930215403-16217165b5de // indirect
 	golang.org/x/net v0.20.0 // indirect
+	golang.org/x/sys v0.16.0 // indirect
+	golang.org/x/term v0.16.0 // indirect
 	golang.org/x/time v0.4.0 // indirect
 	golang.org/x/tools v0.6.0 // indirect
 	google.golang.org/protobuf v1.25.0 // indirect

@@ -1,8 +1,8 @@
-// Package pam 实现 Alibaba Cloud akless 适配层的凭证提供者。
+// Package credentialprovider 实现 Alibaba Cloud akless 适配层的凭证提供者。
 //
 // 通过 IDaaS PAM Developer API 用 OIDC Token（来自核心 SDK）换取阿里云 STS 临时凭证，
 // 并适配 github.com/aliyun/credentials-go 的 Credential 接口，供阿里云各服务 SDK 使用。
-package pam
+package credentialprovider
 
 import (
 	"context"
@@ -13,7 +13,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/constants"
@@ -40,9 +39,9 @@ import (
 // 同步刷新，首个请求执行、其余并发请求由 singleflight 合并等待）、ExpiresAt=STS 真实
 // 过期时间。默认 LENIENT 在刷新失败时允许回退到未过期缓存；STRICT 传播等待刷新失败。
 type IDaaSPamAlibabaCloudCredentialsProvider struct {
-	durationSeconds      *int
-	roleArn              string
-	oidcToken            atomic.Value // 最近一次使用的 OIDC Token，供 GetOIDCToken() 暴露
+	durationSeconds *int
+	roleArn         string
+
 	oidcTokenProvider    provider.OidcTokenProvider
 	connectTimeout       int
 	readTimeout          int
@@ -59,6 +58,14 @@ type IDaaSPamAlibabaCloudCredentialsProvider struct {
 // 上游 SDK 升级若变更接口签名，此处立即编译失败，避免把适配缺陷推迟到用户调用点。
 var _ credentials.Credential = (*IDaaSPamAlibabaCloudCredentialsProvider)(nil)
 
+// String omits the injected credential source and cached state.
+func (IDaaSPamAlibabaCloudCredentialsProvider) String() string {
+	return "IDaaSPamAlibabaCloudCredentialsProvider{redacted}"
+}
+
+// GoString omits credentials in Go-syntax diagnostics.
+func (p IDaaSPamAlibabaCloudCredentialsProvider) GoString() string { return p.String() }
+
 // NewIDaaSPamAlibabaCloudCredentialsProvider 创建通用凭证提供者（functional options）。
 //
 // 必填参数：developerApiEndpoint、idaasInstanceId、
@@ -67,6 +74,10 @@ var _ credentials.Credential = (*IDaaSPamAlibabaCloudCredentialsProvider)(nil)
 // roleArn 未显式传入时，从环境变量 ALIBABA_CLOUD_ROLE_ARN 兜底（constants.RoleArnEnvVar），
 // 对齐 Java/Python 适配层在 roleArn 为空时的环境变量回退行为。
 func NewIDaaSPamAlibabaCloudCredentialsProvider(opts ...CredentialsProviderOption) (*IDaaSPamAlibabaCloudCredentialsProvider, error) {
+	return newAlibabaCloudCredentialsProvider(applyCredentialsProviderOptions(opts))
+}
+
+func applyCredentialsProviderOptions(opts []CredentialsProviderOption) *credentialsProviderConfig {
 	cfg := &credentialsProviderConfig{
 		connectTimeout: defaultConnectTimeout,
 		readTimeout:    defaultReadTimeout,
@@ -74,6 +85,10 @@ func NewIDaaSPamAlibabaCloudCredentialsProvider(opts ...CredentialsProviderOptio
 	for _, opt := range opts {
 		opt(cfg)
 	}
+	return cfg
+}
+
+func newAlibabaCloudCredentialsProvider(cfg *credentialsProviderConfig) (*IDaaSPamAlibabaCloudCredentialsProvider, error) {
 	if cfg.failureMode != nil && *cfg.failureMode != enums.FailureModeStrict && *cfg.failureMode != enums.FailureModeLenient {
 		return nil, sdkerrors.NewConfigError(constants.InvalidParameter, "failureMode must be STRICT or LENIENT", nil)
 	}
@@ -95,8 +110,12 @@ func NewIDaaSPamAlibabaCloudCredentialsProvider(opts ...CredentialsProviderOptio
 	if cfg.idaasInstanceId == "" {
 		return nil, sdkerrors.NewConfigError(constants.InvalidParameter, "idaasInstanceId cannot be empty", nil)
 	}
-	if cfg.developerApiEndpoint == "" {
-		return nil, sdkerrors.NewConfigError(constants.InvalidParameter, "developerApiEndpoint cannot be empty", nil)
+	endpoint := normalizeEndpoint(cfg.developerApiEndpoint)
+	if endpoint == "" {
+		return nil, sdkerrors.NewConfigError(constants.InvalidParameter, "developerApiEndpoint must specify an HTTP(S) host", nil)
+	}
+	if cfg.requireHTTPS && strings.HasPrefix(endpoint, "http://") {
+		return nil, sdkerrors.NewConfigError(sdkconstants.InsecureTLSDisallowed, "HTTP PAM endpoint requires allowInsecureEndpoint in Core configuration", nil)
 	}
 
 	// 确定 OIDC Token 来源：优先显式注入的 OidcTokenProvider，否则用 CredentialProvider 桥接。
@@ -132,7 +151,7 @@ func NewIDaaSPamAlibabaCloudCredentialsProvider(opts ...CredentialsProviderOptio
 		connectTimeout:       cfg.connectTimeout,
 		readTimeout:          cfg.readTimeout,
 		idaasInstanceId:      cfg.idaasInstanceId,
-		developerApiEndpoint: normalizeEndpoint(cfg.developerApiEndpoint),
+		developerApiEndpoint: endpoint,
 		// PathEscape 防御性转义 instanceId，避免异常输入破坏 URL path 结构。
 		developerApiPath: fmt.Sprintf(constants.ObtainAccessCredentialPath, url.PathEscape(cfg.idaasInstanceId)),
 		httpClient:       newHTTPClient(cfg),
@@ -152,6 +171,7 @@ func NewIDaaSPamAlibabaCloudCredentialsProvider(opts ...CredentialsProviderOptio
 	// 预检（可选）：立即换取一次 STS 验证链路，配置类错误 fail-fast。
 	if cfg.preflight {
 		if _, err := p.GetStsCredential(); err != nil {
+			_ = p.Close()
 			return nil, err
 		}
 	}
@@ -177,7 +197,7 @@ func (p *IDaaSPamAlibabaCloudCredentialsProvider) GetCredential() (*credentials.
 //
 // 默认与显式 LENIENT 在刷新失败时可返回仍有效的缓存；STRICT 传播等待刷新失败。
 // 无有效缓存可回退时传播脱敏后的刷新错误，保留 PAM 业务错误码；不返回过期凭据。
-// PAM 返回已过期凭据或交付前凭据过期时，返回 CredentialError(CredentialExpired)。
+// PAM 返回已过期凭据时错误码为 ExpiredPamCredential，交付前过期时为 CredentialExpired。
 func (p *IDaaSPamAlibabaCloudCredentialsProvider) GetStsCredential() (*domain.AlibabaCloudStsCredential, error) {
 	return p.GetStsCredentialWithContext(context.Background())
 }
@@ -289,7 +309,6 @@ func (p *IDaaSPamAlibabaCloudCredentialsProvider) refreshCredential(
 		return nil, sdkerrors.NewCredentialError(constants.OidcTokenError,
 			"OIDC token is empty, check core SDK credential provider configuration", nil)
 	}
-	p.oidcToken.Store(token)
 
 	// 2. 构建 PAM 请求：GET {endpoint}{path}?cloudAccountRoleExternalId={roleArn}
 	queryParams := url.Values{}
@@ -320,10 +339,17 @@ func (p *IDaaSPamAlibabaCloudCredentialsProvider) refreshCredential(
 	// 4. 非 2xx：按 4xx/5xx 分流抛错。
 	if !httpResponse.IsSuccess() {
 		code, msg := parsePamError(httpResponse.Body, httpResponse.StatusCode)
-		if httpResponse.StatusCode >= 500 {
-			return nil, sdkerrors.NewServerError(code, msg, httpResponse.StatusCode, nil)
+		requestID := httpResponse.RequestId()
+		for name, values := range httpResponse.Headers {
+			if strings.EqualFold(name, "X-IDaaS-Request-ID") && len(values) > 0 && values[0] != "" {
+				requestID = values[0]
+				break
+			}
 		}
-		return nil, sdkerrors.NewClientError(code, msg, nil)
+		if httpResponse.StatusCode >= 500 {
+			return nil, sdkerrors.NewServerError(code, msg, httpResponse.StatusCode, nil).WithRequestId(requestID)
+		}
+		return nil, sdkerrors.NewClientError(code, msg, nil).WithRequestId(requestID)
 	}
 
 	// 5. 解析响应：cloudAccountRoleAccessCredential.alibabaCloudStsToken。
@@ -379,7 +405,7 @@ func (p *IDaaSPamAlibabaCloudCredentialsProvider) refreshCredential(
 		// 值顶掉，之后每个请求都同步重刷 PAM（刷新"成功"不走退避窗口），而每个调用方都
 		// 只拿到 CredentialExpired。改为按刷新失败处理：进入 staleRetryBackoff 退避窗口，
 		// 降级沿用仍有效的旧缓存，fail-fast 语义不变但异常窗口内的 PAM 调用有界。
-		return nil, sdkerrors.NewCredentialError(constants.CredentialExpired,
+		return nil, sdkerrors.NewCredentialError(constants.ExpiredPamCredential,
 			"PAM returned an already-expired credential", nil)
 	}
 	prefetchTime := expiration.Add(-expiresIn / 3) // 2/3 寿命点：后台预取
@@ -458,28 +484,15 @@ func parseUTCDate(dateStr string) (time.Time, error) {
 // 这样显式声明 http:// 的内网/开发环境不会被静默改写；Bearer 是否走明文由调用方自负。
 func normalizeEndpoint(endpoint string) string {
 	s := strings.TrimSpace(endpoint)
-	s = strings.TrimRight(s, "/")
-	if s == "" {
-		return s
-	}
-	// 无 scheme（如 "api.x.com" 或 "api.x.com:8080"）→ 默认 https。
 	if !strings.Contains(s, "://") {
-		return "https://" + s
+		s = "https://" + s
 	}
-	// 已带 scheme：解析后保留（http/https）scheme、host[:port] 以及 path（仅 strip 尾部斜杠）。
-	// 保留 path 是为了支持 PAM 部署在反向代理子路径下的场景（如 https://gw.internal/pam-api），
-	// 丢弃 path 会让后续拼接 developerApiPath 后请求落到网关根路径而 404。
 	parsed, err := url.Parse(s)
-	if err != nil || parsed.Host == "" {
-		// 解析失败或无 host（异常输入）→ 回退为 https + 原样。
-		return "https://" + s
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil ||
+		(parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return ""
 	}
-	scheme := strings.ToLower(parsed.Scheme)
-	if scheme != "http" && scheme != "https" {
-		scheme = "https"
-	}
-	path := strings.TrimRight(parsed.Path, "/")
-	return scheme + "://" + parsed.Host + path
+	return parsed.Scheme + "://" + parsed.Host + strings.TrimRight(parsed.EscapedPath(), "/")
 }
 
 func strPtr(s string) *string {
@@ -496,20 +509,11 @@ func newHTTPClient(cfg *credentialsProviderConfig) sdkhttp.HttpClient {
 
 // --- 字段暴露（与 idaas-go-akless-aws-adapter 对齐）---
 
-// Close 释放 provider 持有的资源。
-//
-// 现委托底层 supplier.Close()：当前未注入预取策略，核心 SDK 的内置异步刷新不持有
-// 后台资源，实际效果等价 no-op；底层 HTTP 客户端由核心 SDK 管理，其连接池的空闲
-// 连接由 transport 的 IdleConnTimeout 自动回收，无硬泄漏。提供本方法是为：
-//   - 与 Java（close()）/ Python（close()）适配层对齐生命周期 API；
-//   - 预留显式释放钩子，便于核心 SDK 后续暴露连接释放能力时无缝填充。
-//
-// 幂等，可安全多次调用。调用 Close 后 provider 仍可继续使用（会按需重新刷新）。
+// Close releases idle connections and cache resources. It is safe to call repeatedly.
 func (p *IDaaSPamAlibabaCloudCredentialsProvider) Close() error {
-	// 核心 SDK v0.1.0-beta.1 起 CachedResultSupplier 暴露 Close()：释放可选的预取策略
-	// （未注入策略时为 no-op）。本 provider 当前未注入策略，调用等价 no-op，但让
-	// "supplier 不再使用时释放其后台资源"这条链路提前接通。
-	// 预留：未来若 httpClient 暴露 CloseIdleConnections，在此调用。
+	if closer, ok := p.httpClient.(sdkhttp.ResourceCloser); ok {
+		closer.CloseIdleConnections()
+	}
 	if p.supplier != nil {
 		return p.supplier.Close()
 	}
@@ -519,13 +523,10 @@ func (p *IDaaSPamAlibabaCloudCredentialsProvider) Close() error {
 // GetRoleArn 返回云账号角色外部标识。
 func (p *IDaaSPamAlibabaCloudCredentialsProvider) GetRoleArn() string { return p.roleArn }
 
-// GetOIDCToken 返回最近一次使用的 OIDC Token（仅观测用）。
+// GetOIDCToken returns an empty string.
+//
+// Deprecated: Obtain an access token directly from the configured Core credential provider.
 func (p *IDaaSPamAlibabaCloudCredentialsProvider) GetOIDCToken() string {
-	if v := p.oidcToken.Load(); v != nil {
-		if s, ok := v.(string); ok {
-			return s
-		}
-	}
 	return ""
 }
 
@@ -544,3 +545,8 @@ func (p *IDaaSPamAlibabaCloudCredentialsProvider) GetConnectTimeout() int { retu
 
 // GetReadTimeout 返回读取超时（毫秒）。
 func (p *IDaaSPamAlibabaCloudCredentialsProvider) GetReadTimeout() int { return p.readTimeout }
+
+// LoggerFor returns the diagnostic logger shared with the service-specific adapters.
+func LoggerFor(p *IDaaSPamAlibabaCloudCredentialsProvider) logger.Logger {
+	return p.logger
+}

@@ -1,4 +1,4 @@
-package pam
+package credentialprovider
 
 import (
 	"context"
@@ -92,7 +92,13 @@ func TestRefreshCredential_PreservesPamErrorCodes(t *testing.T) {
 	} {
 		for _, format := range []string{"oauth", "idaas"} {
 			t.Run(tc.code+"/"+format, func(t *testing.T) {
-				response := map[string]string{"accessKeySecret": secret}
+				response := map[string]string{"accessKeySecret": secret, "request_id": "body-id"}
+				wantID := "body-id"
+				var headers map[string][]string
+				if format == "idaas" {
+					headers = map[string][]string{"x-idaas-request-id": {"header-id"}}
+					wantID = "header-id"
+				}
 				if format == "oauth" {
 					response["error"], response["error_description"] = tc.code, secret
 				} else {
@@ -102,13 +108,16 @@ func TestRefreshCredential_PreservesPamErrorCodes(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				p := newProviderWithFake(t, &fakeHttpClient{resp: &sdkdomain.HttpResponse{StatusCode: tc.status, Body: body}}, &fakeOidcTokenProvider{token: "synthetic-token"})
+				p := newProviderWithFake(t, &fakeHttpClient{resp: &sdkdomain.HttpResponse{StatusCode: tc.status, Body: body, Headers: headers}}, &fakeOidcTokenProvider{token: "synthetic-token"})
 				log := &credentialSafetyLogger{}
 				p.logger = log
 				_, err = p.GetStsCredential()
 				mapped, ok := sdkerrors.AsIDaaSError(err)
 				if !ok || mapped.ErrorCode() != tc.code {
 					t.Fatalf("PAM code must pass through unchanged: want %q, got %v", tc.code, err)
+				}
+				if mapped.RequestId() != wantID {
+					t.Errorf("request ID = %q, want %q", mapped.RequestId(), wantID)
 				}
 				if mapped.ErrorMessage() != fmt.Sprintf("PAM API returned status %d", tc.status) {
 					t.Error("error description must be generated locally")
@@ -171,10 +180,10 @@ func TestRefreshCredential_UsesEarliestExpiration(t *testing.T) {
 		{name: "parent only", parent: now.Add(time.Hour).Unix(), want: now.Add(time.Hour)},
 		{name: "token only", token: now.Add(time.Hour).Format(time.RFC3339), want: now.Add(time.Hour)},
 		{name: "missing both", code: constants.ParseError},
-		{name: "parent expired", parent: now.Add(-time.Second).Unix(), token: now.Add(time.Hour).Format(time.RFC3339), code: constants.CredentialExpired},
-		{name: "parent equality", parent: now.Unix(), token: now.Add(time.Hour).Format(time.RFC3339), code: constants.CredentialExpired},
-		{name: "zero-time parent", parent: int64(-62135596800), token: now.Add(time.Hour).Format(time.RFC3339), code: constants.CredentialExpired},
-		{name: "token expired", parent: now.Add(time.Hour).Unix(), token: now.Add(-time.Second).Format(time.RFC3339), code: constants.CredentialExpired},
+		{name: "parent expired", parent: now.Add(-time.Second).Unix(), token: now.Add(time.Hour).Format(time.RFC3339), code: constants.ExpiredPamCredential},
+		{name: "parent equality", parent: now.Unix(), token: now.Add(time.Hour).Format(time.RFC3339), code: constants.ExpiredPamCredential},
+		{name: "zero-time parent", parent: int64(-62135596800), token: now.Add(time.Hour).Format(time.RFC3339), code: constants.ExpiredPamCredential},
+		{name: "token expired", parent: now.Add(time.Hour).Unix(), token: now.Add(-time.Second).Format(time.RFC3339), code: constants.ExpiredPamCredential},
 		{name: "invalid parent string", parent: "synthetic-secret", token: now.Add(time.Hour).Format(time.RFC3339), code: constants.ParseError},
 		{name: "fractional parent", parent: float64(now.Unix()) + 0.5, token: now.Add(time.Hour).Format(time.RFC3339), code: constants.ParseError},
 		{name: "parent out of range", parent: 1e20, code: constants.ParseError},

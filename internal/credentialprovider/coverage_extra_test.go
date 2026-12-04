@@ -1,4 +1,4 @@
-package pam
+package credentialprovider
 
 import (
 	"errors"
@@ -72,8 +72,8 @@ func TestOidcTokenAdapter(t *testing.T) {
 	if _, err := p.GetStsCredential(); err != nil {
 		t.Fatalf("GetStsCredential err: %v", err)
 	}
-	if p.GetOIDCToken() != "adapted-token" {
-		t.Errorf("oidc token via adapter=%q, want adapted-token", p.GetOIDCToken())
+	if p.GetOIDCToken() != "" {
+		t.Fatal("provider exposed the PAM bearer token")
 	}
 }
 
@@ -133,18 +133,7 @@ func TestGetCredential_ErrorBranch(t *testing.T) {
 	}
 }
 
-// 覆盖 OSS V1 GetCredentials (非 E) 成功分支。
-func TestOSSV1_GetCredentials_Success(t *testing.T) {
-	exp := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
-	core := newFakeBackedProvider(t, 200, pamSuccessBody(exp))
-	v1 := NewIDaaSPamOSSV1CredentialsProvider(core)
-	cred := v1.GetCredentials()
-	if cred.GetAccessKeyID() != "AKID123" {
-		t.Errorf("expected AKID123, got %q", cred.GetAccessKeyID())
-	}
-}
-
-// 覆盖 GetOIDCToken 的 !ok 分支（注入非 string 值几乎不可达；这里仅确保空串路径已由其他用例覆盖）。
+// The compatibility getter is empty before a refresh as well.
 func TestGetOIDCToken_EmptyBeforeRefresh(t *testing.T) {
 	exp := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	http := &fakeHttpClient{resp: domainResponse(200, pamSuccessBody(exp))}
@@ -168,7 +157,7 @@ func TestDomainCredentialGetters(t *testing.T) {
 	}
 }
 
-// PAM 返回已过期的 STS 时，拒绝该凭据并返回 CredentialExpired。
+// PAM 返回已过期的 STS 时，拒绝该凭据并返回 ExpiredPamCredential。
 func TestGetStsCredential_FailFastOnExpired(t *testing.T) {
 	// PAM 返回一个已过期的 STS（expiration 在过去）。
 	past := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
@@ -183,8 +172,8 @@ func TestGetStsCredential_FailFastOnExpired(t *testing.T) {
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected *CredentialError, got %T: %v", err, err)
 	}
-	if ce.Code != constants.CredentialExpired {
-		t.Errorf("code=%q, want %q", ce.Code, constants.CredentialExpired)
+	if ce.Code != constants.ExpiredPamCredential {
+		t.Errorf("code=%q, want %q", ce.Code, constants.ExpiredPamCredential)
 	}
 	if http.calls != 1 {
 		t.Errorf("http calls=%d, want 1", http.calls)

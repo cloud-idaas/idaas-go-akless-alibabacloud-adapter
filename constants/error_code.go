@@ -17,7 +17,10 @@ const (
 	// ParseError PAM 响应解析失败或缺失字段。
 	ParseError = "ParseError"
 
-	// CredentialExpired PAM 返回已过期凭据，或凭据在交付前已过期。
+	// ExpiredPamCredential identifies an already-expired credential returned by PAM.
+	ExpiredPamCredential = "ExpiredPamCredential"
+
+	// CredentialExpired 凭据在交付前已过期。
 	// 缓存过期且刷新失败时，传播刷新错误。
 	CredentialExpired = "CredentialExpired"
 )

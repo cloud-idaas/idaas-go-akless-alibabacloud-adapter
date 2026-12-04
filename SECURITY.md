@@ -40,6 +40,8 @@ fix is available.
 
 ## Scope
 
+Keep native cloud SDK credential objects, adapter credential fields and getter values out of logs and serialized diagnostics.
+
 In scope:
 
 - Leakage of credentials (AccessKeyId / AccessKeySecret / SecurityToken / OIDC

@@ -1,4 +1,4 @@
-package pam
+package credentialprovider
 
 import (
 	"context"
@@ -96,12 +96,15 @@ type fakeHttpClient struct {
 	resp    *domain.HttpResponse
 	err     error
 	calls   int
+	closed  int
 	lastReq *domain.HttpRequest
 	lastCtx context.Context
 	// release 非空时 ExecuteContext 会阻塞直到该 channel 被关闭，用于模拟"PAM 刷新很慢"，
 	// 从而验证调用方 ctx 取消/超时时能立即结束等待。
 	release chan struct{}
 }
+
+func (f *fakeHttpClient) CloseIdleConnections() { f.closed++ }
 
 func (f *fakeHttpClient) Execute(req *domain.HttpRequest) (*domain.HttpResponse, error) {
 	return f.ExecuteContext(context.Background(), req)
@@ -267,6 +270,10 @@ func TestNewIDaaSPamAlibabaCloudCredentialsProvider_Validation(t *testing.T) {
 			WithOidcTokenProvider(oidc), WithDeveloperApiEndpoint("e"), WithRoleArn("r")}},
 		{"missing endpoint", []CredentialsProviderOption{
 			WithOidcTokenProvider(oidc), WithIdaasInstanceId("i"), WithRoleArn("r")}},
+		{"blank endpoint", []CredentialsProviderOption{
+			WithDeveloperApiEndpoint("   "), WithOidcTokenProvider(oidc), WithIdaasInstanceId("i"), WithRoleArn("r")}},
+		{"scheme without host", []CredentialsProviderOption{
+			WithDeveloperApiEndpoint("https://"), WithOidcTokenProvider(oidc), WithIdaasInstanceId("i"), WithRoleArn("r")}},
 		{"missing token source", []CredentialsProviderOption{
 			WithDeveloperApiEndpoint("e"), WithIdaasInstanceId("i"), WithRoleArn("r")}},
 	}
@@ -575,7 +582,7 @@ func TestGetters(t *testing.T) {
 	exp := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	http := &fakeHttpClient{resp: &domain.HttpResponse{StatusCode: 200, Body: pamSuccessBody(exp)}}
 	p := newProviderWithFake(t, http, &fakeOidcTokenProvider{token: "tok"})
-	// 触发一次刷新以填充 oidcToken。
+	// Refresh once to check the provider after a token exchange.
 	if _, err := p.GetStsCredential(); err != nil {
 		t.Fatalf("GetStsCredential err: %v", err)
 	}
@@ -588,8 +595,8 @@ func TestGetters(t *testing.T) {
 	if p.GetDeveloperApiEndpoint() != "https://pam.example.com" {
 		t.Errorf("endpoint=%q", p.GetDeveloperApiEndpoint())
 	}
-	if p.GetOIDCToken() != "tok" {
-		t.Errorf("oidcToken=%q", p.GetOIDCToken())
+	if p.GetOIDCToken() != "" {
+		t.Fatal("provider exposed the PAM bearer token")
 	}
 	if p.GetConnectTimeout() != defaultConnectTimeout || p.GetReadTimeout() != defaultReadTimeout {
 		t.Errorf("timeouts=%d/%d", p.GetConnectTimeout(), p.GetReadTimeout())
@@ -609,6 +616,9 @@ func TestClose_IdempotentAndUsable(t *testing.T) {
 	}
 	if err := p.Close(); err != nil { // 幂等
 		t.Errorf("second Close err: %v", err)
+	}
+	if http.closed != 2 {
+		t.Fatalf("idle-connection releases = %d, want 2", http.closed)
 	}
 	// Close 后仍可使用（重新刷新，命中 fake）。
 	if _, err := p.GetStsCredential(); err != nil {

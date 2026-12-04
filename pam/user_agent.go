@@ -1,19 +1,8 @@
 package pam
 
-import "github.com/cloud-idaas/idaas-go-core-sdk/config"
+import "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/internal/credentialprovider"
 
-const adapterModulePath = "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter"
+// Keep the original -ldflags -X target for applications using the pam package.
+var sdkVersion string
 
-// Source builds may stamp this value with -ldflags -X. Installed consumers use
-// this adapter's own module version, independently of the Core SDK version.
-var sdkVersion = "0.0.0-dev"
-
-// WithUserAgentConfiguration configures only User-Agent diagnostic metadata.
-// Timeout and TLS settings retain their separate options. The constructor
-// validates and snapshots the resulting header, including the hostname switch.
-// Convenience factories inherit these settings from the initialized Core factory.
-func WithUserAgentConfiguration(h *config.HttpConfiguration) CredentialsProviderOption {
-	return func(c *credentialsProviderConfig) {
-		c.userAgentConfiguration = h
-	}
-}
+func init() { credentialprovider.SetSourceVersion(sdkVersion) }

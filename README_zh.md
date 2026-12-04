@@ -21,13 +21,12 @@ IDaaS（身份即服务）Akless 阿里云适配器 Go SDK —— 通过 IDaaS P
 1. IDaaS Core SDK 通过机器到机器认证获取 **OIDC Token**（AccessToken）
 2. 本适配器用 OIDC Token 调用 **PAM Developer API** 获取阿里云 STS 临时凭证
 3. 临时凭证用于访问**阿里云服务**（OSS V1/V2、SLS 及任何消费 `credentials-go` 的服务）
-4. 凭证**自动缓存与刷新**——2/3 寿命点后台预取（不阻塞业务请求）、4/5 寿命点同步刷新，留 1/5 缓冲用于刷新失败降级
+4. 读取凭据时检查刷新窗口。STS 有效期达到 2/3 后可触发后台预取，达到 4/5 后读取会等待刷新。
 
 ## 功能特性
 
 - **无 AK 认证**：用 OIDC Token 经 IDaaS PAM 换取阿里云 STS 临时凭证
 - **多 SDK 适配**：适配四套凭证接口 —— `credentials-go`（通用）、OSS V1 SDK、OSS V2 SDK、SLS SDK
-- **自动刷新**：通过核心 SDK `CachedResultSupplier` 缓存凭证，含 singleflight；2/3 寿命点后台预取、4/5 寿命点同步刷新（留 1/5 降级缓冲），刷新失败降级返回旧值
 - **结构化错误**：全部错误有类型（`ClientError`/`ServerError`/`CredentialError`/`ConfigError`）带错误码，支持 `errors.As`
 - **4xx/5xx 严格分流**：4xx → `ClientError`，5xx → `ServerError`。原样透传 PAM 的 `error`/`code`，没有可用错误码时回退为 `PamApiError`；不输出响应体、服务端消息及任意外部错误原因。
 - **包级构造函数与选项**：Go 惯用包级 `Get*` 函数（单参 `roleArn`，其余从已初始化的核心 SDK 单例取）；高级/多实例用法用 functional-options 构造器
@@ -37,31 +36,27 @@ IDaaS（身份即服务）Akless 阿里云适配器 Go SDK —— 通过 IDaaS P
 
 - Go >= 1.22
 - 依赖：
-  - github.com/cloud-idaas/idaas-go-core-sdk
+  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.0-beta.4
   - github.com/aliyun/credentials-go（通用适配器）
   - github.com/aliyun/aliyun-oss-go-sdk（OSS V1 适配器）
   - github.com/aliyun/alibabacloud-oss-go-sdk-v2（OSS V2 适配器）
   - github.com/aliyun/aliyun-log-go-sdk v0.1.69（SLS 适配器；兼容 Go 1.22，默认依赖图不引入受影响的 compress）
 
-> **依赖范围：** 四个云 SDK 依赖声明在同一个 Go module、所有适配器实现位于同一个 `package pam`
-> （与 Java/Python 适配器一致）。因此 import `pam` 会传递引入全部云 SDK——这与 Java/Python
-> 适配器将全部云 SDK 作为强制依赖的行为一致。
+通用凭证可单独导入 `github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider`。OSS V1、OSS V2、SLS 分别导入 `ossv1`、`ossv2`、`sls`，只编译所用服务的 SDK。旧 `pam` 构造器及具名类型保留原包路径。
 
-> **从核心 SDK `v0.1.0-alpha.3` 升级：** 如果宿主通过 `WithOidcTokenProvider` /
-> `WithCredentialProvider` 注入**自实现**的 `provider.OidcTokenProvider` /
-> `provider.IDaaSCredentialProvider`，升级时需额外实现 `GetOidcTokenWithContext(ctx)` /
-> `GetCredentialWithContext(ctx)`——Go 没有默认方法，核心 SDK beta.1 的接口扩容对宿主自定义
-> 实现是编译级破坏；一行委托旧方法（`return x.GetOidcToken()`）即为合法实现。
+从 Core v0.1.0-alpha.3 升级时，自定义 OIDC 提供者需实现 `GetOidcTokenWithContext(ctx) (string, error)`，自定义 Core 凭据提供者需实现 `GetCredentialWithContext(ctx) (credential.IDaaSCredential, error)`。将 ctx 传给底层取票请求，使取消和截止时间生效。
 
 ## 安装
 
+以下命令安装快速开始所用的 OSS V1 入口。只使用通用凭据、OSS V2 或 SLS 时，将末尾的 `ossv1` 分别替换为 `provider`、`ossv2` 或 `sls`。
+
 ```bash
-go get github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter
+go get github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/ossv1
 ```
 
 ## 前置准备
 
-本 SDK 依赖 [idaas-go-core-sdk](https://github.com/cloud-idaas/idaas-go-core-sdk)。使用前需先完成 IDaaS Core SDK 初始化。
+使用便捷工厂前需初始化 IDaaS Core。使用显式构造器时，可直接传入凭据源、PAM 端点、实例 ID 和角色。
 
 1. 添加并配置 `idaas-go-core-sdk`，详见 [idaas-go-core-sdk README](https://github.com/cloud-idaas/idaas-go-core-sdk/blob/main/README_zh.md)。
 
@@ -69,7 +64,7 @@ go get github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter
 
    ```json
    {
-       "scope": "urn:cloud:idaas:pam|cloud_account_role:obtain_access_credential"
+       "scope": "urn:cloud:idaas:pam|.all"
    }
    ```
 
@@ -102,7 +97,8 @@ import (
 
     "github.com/aliyun/aliyun-oss-go-sdk/oss"
 
-    "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/pam"
+    "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/ossv1"
+    "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider"
     idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
     "github.com/cloud-idaas/idaas-go-core-sdk/factory"
 )
@@ -118,10 +114,11 @@ func main() {
     }
 
     // 2. 创建 OSS V1 凭证提供者
-    credProvider, err := pam.GetOSSV1CredentialsProviderWithOptions("acs:ram::<uid>:role/<name>", pam.WithDurationSeconds(1800))
+    credProvider, err := ossv1.New("acs:ram::<uid>:role/<name>", provider.WithDurationSeconds(1800))
     if err != nil {
         log.Fatalf("创建 provider 失败: %v", err)
     }
+    defer credProvider.Close()
 
     // 3. 用 akless 凭证创建 OSS 客户端
     client, err := oss.New("https://oss-cn-hangzhou.aliyuncs.com", "", "",
@@ -145,12 +142,14 @@ func main() {
 
 ### 通用（`credentials-go`）
 
+初始化 Core 工厂后，使用以下入口创建通用凭证提供者。
+
 ```go
-// GetAlibabaCloudCredentialsProvider 实现 credentials.Credential，
-// 可用于任何接受 credentials.Credential 的阿里云 SDK 客户端。
-provider, err := pam.GetAlibabaCloudCredentialsProviderWithOptions("acs:ram::<uid>:role/<name>", pam.WithDurationSeconds(1800))
-model, _ := provider.GetCredential()
-// *credentials.CredentialModel，含 AccessKeyId / AccessKeySecret / SecurityToken
+import "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider"
+
+func genericProvider(roleArn string) (*provider.IDaaSPamAlibabaCloudCredentialsProvider, error) {
+    return provider.GetAlibabaCloudCredentialsProviderWithOptions(roleArn, provider.WithDurationSeconds(1800))
+}
 ```
 
 ## API 参考
@@ -164,9 +163,13 @@ model, _ := provider.GetCredential()
 | `pam.GetOSSV2CredentialsProvider(roleArn)` | `(*IDaaSPamOSSV2CredentialsProvider, error)` | OSS V2 SDK CredentialsProvider |
 | `pam.GetSLSCredentialsProvider(roleArn)` | `(*IDaaSPamSLSCredentialsProvider, error)` | SLS SDK CredentialsProvider |
 
-每个函数仅传 `roleArn`，其余参数（`developerApiEndpoint` / `idaasInstanceId` / `credentialProvider`）从已初始化的核心 SDK 单例自动获取。`roleArn` 留空时回退到环境变量 `ALIBABA_CLOUD_ROLE_ARN`（对齐 Java/Python 适配层）。需要显式全参构造（多实例、注入 `credentialProvider`、自定义超时）时用下方的 functional-options 构造器——与 Java `Builder` / Python 关键字参数构造器对齐。
+便捷工厂读取已初始化的 Core 配置。`roleArn` 留空时使用 `ALIBABA_CLOUD_ROLE_ARN`。以上工厂均提供 `WithOptions(roleArn, options...)` 版本，支持 `WithDurationSeconds` 等选项。
+
+便捷工厂默认要求 HTTPS；开发环境使用 HTTP 须在初始化 Core 时显式启用 `allowInsecureEndpoint`。切换实例时需提供该实例的凭据源。只显式传入 nil 凭据源会返回配置错误。
 
 ### IDaaSPamAlibabaCloudCredentialsProvider
+
+旧构造器使用 `pam.With…`，服务包使用 `provider.With…`。要与服务包共用已有 PAM 缓存，可将 `(*provider.IDaaSPamAlibabaCloudCredentialsProvider)(p)` 传入该服务包的 `FromProvider`。
 
 | 方法 | 返回类型 | 说明 |
 |------|----------|------|
@@ -174,19 +177,19 @@ model, _ := provider.GetCredential()
 | `GetStsCredential()` | `(*domain.AlibabaCloudStsCredential, error)` | 返回原始 STS 凭证 |
 | `GetStsCredentialWithContext(ctx)` | `(*domain.AlibabaCloudStsCredential, error)` | 同上；调用方 ctx 可取消/限时对刷新的等待，取消时返回 `CacheError(ClientRequestCanceled)`，刷新在后台继续并写入缓存 |
 | `GetRoleArn()` | `string` | 云账号角色外部标识 |
-| `GetOIDCToken()` | `string` | 最近使用的 OIDC Token |
+| `GetOIDCToken()` | `string` | 已废弃，返回空字符串。操作确需令牌时，调用 Core 凭据源的 `GetCredentialWithContext(ctx)`，检查错误后，从返回的凭据调用 `GetAccessToken()`。 |
 | `GetIdaasInstanceId()` | `string` | IDaaS 实例 ID |
 | `GetDeveloperApiEndpoint()` | `string` | 规范化后的 PAM Developer API 端点 |
 | `GetConnectTimeout()` | `int` | 连接超时（毫秒） |
 | `GetReadTimeout()` | `int` | 读取超时（毫秒） |
-| `Close()` | `error` | 释放资源（幂等；委托底层 supplier 关闭，当前效果等价 no-op；对齐 Java/Python `close()`） |
+| `Close()` | `error` | 释放空闲 HTTP 连接和缓存资源，可重复调用。 |
 
 ### 构造函数（高级用法）
 
 ```go
 provider, err := pam.NewIDaaSPamAlibabaCloudCredentialsProvider(
     pam.WithCredentialProvider(credProvider),         // 核心 SDK IDaaSCredentialProvider
-    pam.WithDeveloperApiEndpoint("pam.example.com"),  // scheme 保留（http/https 原样保留，无协议默认 https）
+    pam.WithDeveloperApiEndpoint("https://pam.example.com"),
     pam.WithIdaasInstanceId("your-instance-id"),
     pam.WithRoleArn("acs:ram::<uid>:role/<name>"),
     // pam.WithDurationSeconds(3600), // 可选，900 至 43200 秒。省略时使用服务端默认值。
@@ -201,17 +204,19 @@ provider, err := pam.NewIDaaSPamAlibabaCloudCredentialsProvider(
 
 ### 运维须知
 
+请勿将云 SDK 原生凭据对象整体格式化或序列化到日志中。
+
 - **多实例**：包级构造函数（`GetAlibabaCloudCredentialsProvider` 等）从核心 SDK 进程级单例（经 `factory.Init` / `factory.InitWithConfig` 初始化）读取，只持有一份 IDaaS 实例配置。单进程内要用多个 IDaaS 实例/角色时，用全参 `NewIDaaSPamAlibabaCloudCredentialsProvider(With*...)` 分别构造。
-- **PAM 挂起阻塞上限**：缓存未命中（或进入 stale 窗口）的刷新会走完整链路——先取 OIDC Token，再调 PAM HTTP。该调用受 `WithConnectTimeout`/`WithReadTimeout`（默认 5s/10s）分段约束，整个刷新另受核心 SDK 异步刷新总超时（默认 2 分钟）封顶；singleflight 把并发刷新合并为一次 PAM 调用，`GetStsCredentialWithContext(ctx)` 可让调用方提前结束等待（刷新后台继续并写入缓存）。高 QPS 应用可用更短的超时约束单请求最坏阻塞。
+- 一次共享刷新先取 OIDC 令牌，再调用 PAM。使用 `GetStsCredentialWithContext(ctx)` 可限制当前调用方的等待时间。
 - **时钟漂移**：1/5 降级缓冲兼吸收客户端与 PAM 间的适度时钟漂移；漂移过大会偏移刷新点，请保持 NTP 正常。
-- **失败语义**：默认与显式 `LENIENT` 使用同一策略，刷新失败时仅允许回退到仍有效的缓存；`WithFailureMode(enums.FailureModeStrict)` 在等待刷新阶段传播失败。无有效缓存时，保留刷新错误的脱敏类型及 PAM 业务错误码；`CredentialExpired` 表示响应中的凭据已过期或凭据在交付前过期。Core Token 的失败模式不配置 STS 缓存。刷新诊断通过注入的 logger 输出。
+- **失败语义**：默认与显式 `LENIENT` 使用同一策略，刷新失败时仅允许回退到仍有效的缓存；`WithFailureMode(enums.FailureModeStrict)` 在等待刷新阶段传播失败。无有效缓存时，保留刷新错误的脱敏类型及 PAM 业务错误码；PAM 返回已过期凭据时错误码为 `ExpiredPamCredential`，凭据在交付前过期时为 `CredentialExpired`。Core Token 的失败模式不配置 STS 缓存。刷新诊断通过注入的 logger 输出。
 - **到期时间与快照**：父级 `accessCredentialExpiresAt`（Unix 秒）和 STS `expiration` 存在时均需合法，以较早期限计算刷新及硬过期；任一已提供字段非法则拒绝响应。`GetStsCredential` 返回独立快照，调用方修改不会污染缓存。
 
 ## User-Agent
 
 适配器向 IDaaS PAM 发出的请求包含 `idaas-go-core-sdk/<Core版本>` 和 `idaas-go-akless-alibabacloud-adapter/<适配器自身版本>`。各组件独立读取模块构建版本或显式 `-ldflags -X` 注入值；本地源码替换显示 `0.0.0-dev`。
 
-便捷工厂继承 Core 的 hostname 开关／别名、应用名／版本和部署标签。高级构造器可传入 `WithUserAgentConfiguration(*config.HttpConfiguration)`，类型来自 Core 的 config 包；此选项仅控制 UA，既有超时及 TLS 选项语义不变。UA 在构造时校验并生成快照，自定义 HTTP 路径同样携带。
+便捷工厂继承 Core 的 hostname 开关／别名、应用名／版本和部署标签。高级构造器可传入 `WithUserAgentConfiguration(*config.HttpConfiguration)`，类型来自 Core 的 config 包；该选项仅设置 User-Agent 元数据，请求头在构造时校验并生成。
 
 适配器直接调用 PAM REST，不添加未使用的 `idaas-go-pam-client-sdk` 标识。Core 取票请求保留 Core 标识，云服务 SDK 的业务请求头仍由对应官方 SDK 管理。
 

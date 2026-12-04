@@ -54,6 +54,12 @@ jobs:
           go-version: ${{ env.GO_STABLE }}
           cache: true
 
+      - name: Test release tag rules
+        run: sh scripts/test-release-version.sh
+      - name: Test release module contents
+        run: sh scripts/test-verify-release.sh
+      - name: Test release archives and embedded tag
+        run: sh scripts/test-release-assets.sh
       - name: Go fmt check
         run: |
           unformatted=$(gofmt -l .)
@@ -70,6 +76,9 @@ jobs:
       - name: Build
         run: go build ./...
 
+      - name: Check service dependency isolation
+        run: sh scripts/test-service-dependencies.sh
+
       - name: Build examples (verify API usage compiles)
         # Each example has its own main function and build tag.
         run: |
@@ -81,7 +90,7 @@ jobs:
 
       - name: Test with coverage
         run: |
-          go test ./... -race -coverprofile=coverage.out -covermode=atomic
+          go test ./... -race -coverpkg=./... -coverprofile=coverage.out -covermode=atomic
           go tool cover -func=coverage.out | tail -1
           cov=$(go tool cover -func=coverage.out | tail -1 | awk '{print $NF}' | tr -d '%')
           echo "Total coverage: ${cov}%"
@@ -119,3 +128,6 @@ jobs:
           go version
           go env GOPROXY GOTOOLCHAIN
           go run golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} ./...
+          for example in generic oss_v1 oss_v2 sls; do
+            go run golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} -tags="example_$example" ./examples
+          done

@@ -16,7 +16,7 @@ import (
 	"log"
 	"os"
 
-	"github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/pam"
+	"github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider"
 	idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
 	"github.com/cloud-idaas/idaas-go-core-sdk/factory"
 )
@@ -37,20 +37,18 @@ func main() {
 	}
 
 	// 2. Create generic credentials provider via the package-level constructor.
-	credProvider, err := pam.GetAlibabaCloudCredentialsProviderWithOptions(roleArn, pam.WithDurationSeconds(1800))
+	credProvider, err := provider.GetAlibabaCloudCredentialsProviderWithOptions(roleArn, provider.WithDurationSeconds(1800))
 	if err != nil {
 		log.Fatalf("Failed to create credentials provider: %v", err)
 	}
 
 	// 3. Obtain the STS credential (cached / auto-refreshed).
-	model, err := credProvider.GetCredential()
+	defer credProvider.Close()
+	cred, err := credProvider.GetStsCredential()
 	if err != nil {
 		log.Fatalf("Failed to get credential: %v", err)
 	}
-	fmt.Println("=== Alibaba Cloud STS Credential ===")
-	fmt.Printf("  AccessKeyId:     %s\n", *model.AccessKeyId)
-	fmt.Printf("  AccessKeySecret: %s\n", *model.AccessKeySecret)
-	fmt.Printf("  SecurityToken:   %s\n", *model.SecurityToken)
+	fmt.Printf("Alibaba Cloud STS credential expires at %s\n", cred.Expiration.UTC())
 }
 
 func envOr(key, def string) string {

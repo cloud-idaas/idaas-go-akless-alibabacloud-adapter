@@ -1,4 +1,4 @@
-package pam
+package credentialprovider
 
 import (
 	"context"
@@ -214,28 +214,10 @@ func TestOidcTokenAdapter_NoContextEntryDelegates(t *testing.T) {
 	}
 }
 
-// --- OSS V2 适配器透传 ctx ---
-
-func TestOSSV2Provider_PropagatesCallerContext(t *testing.T) {
-	exp := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
-	http := &fakeHttpClient{resp: domainResponse(200, pamSuccessBody(exp))}
-	core := newProviderWithFake(t, http, &fakeOidcTokenProvider{token: "tok"})
-	ossV2 := NewIDaaSPamOSSV2CredentialsProvider(core)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := ossV2.GetCredentials(ctx); err == nil {
-		t.Fatal("canceled ctx should surface as an error")
-	}
-	if http.calls != 0 {
-		t.Errorf("canceled ctx must not start a PAM refresh, calls=%d", http.calls)
-	}
-}
-
 // --- 已过期刷新结果的拒绝与退避（M1）---
 
 // PAM 返回 200 但 expiration 已过期（时钟偏移 / PAM 异常）：必须按"刷新失败"处理，
-// 抛 CredentialError(CredentialExpired)，而不是把不可用值提交进缓存。
+// 抛 CredentialError(ExpiredPamCredential)，而不是把不可用值提交进缓存。
 func TestRefreshCredential_RejectsAlreadyExpiredCredential(t *testing.T) {
 	clock := useFakeClock(t, time.Now().UTC())
 	past := clock.Now().Add(-time.Minute).Format(time.RFC3339)
@@ -244,8 +226,8 @@ func TestRefreshCredential_RejectsAlreadyExpiredCredential(t *testing.T) {
 
 	_, err := p.GetStsCredential()
 	var ce *sdkerrors.CredentialError
-	if !errors.As(err, &ce) || ce.Code != constants.CredentialExpired {
-		t.Fatalf("expected CredentialError[%s], got %T: %v", constants.CredentialExpired, err, err)
+	if !errors.As(err, &ce) || ce.Code != constants.ExpiredPamCredential {
+		t.Fatalf("expected CredentialError[%s], got %T: %v", constants.ExpiredPamCredential, err, err)
 	}
 }
 

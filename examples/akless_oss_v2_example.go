@@ -16,7 +16,8 @@ import (
 
 	oss "github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss"
 
-	"github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/pam"
+	"github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/ossv2"
+	"github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider"
 	idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
 	"github.com/cloud-idaas/idaas-go-core-sdk/factory"
 )
@@ -39,10 +40,11 @@ func main() {
 	}
 
 	// 2. Create OSS V2 credentials provider via the package-level constructor.
-	credProvider, err := pam.GetOSSV2CredentialsProviderWithOptions(roleArn, pam.WithDurationSeconds(1800))
+	credProvider, err := ossv2.New(roleArn, provider.WithDurationSeconds(1800))
 	if err != nil {
 		log.Fatalf("Failed to create OSS V2 credentials provider: %v", err)
 	}
+	defer credProvider.Close()
 
 	// 3. Create OSS V2 client with akless credentials.
 	cfg := oss.NewConfig().
