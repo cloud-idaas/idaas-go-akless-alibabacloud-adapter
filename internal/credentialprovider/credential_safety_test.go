@@ -92,12 +92,12 @@ func TestRefreshCredential_PreservesPamErrorCodes(t *testing.T) {
 	} {
 		for _, format := range []string{"oauth", "idaas"} {
 			t.Run(tc.code+"/"+format, func(t *testing.T) {
-				response := map[string]string{"accessKeySecret": secret, "request_id": "body-id"}
-				wantID := "body-id"
+				response := map[string]string{"accessKeySecret": secret, "request_id": "req-body"}
+				wantID := "req-body"
 				var headers map[string][]string
 				if format == "idaas" {
-					headers = map[string][]string{"x-idaas-request-id": {"header-id"}}
-					wantID = "header-id"
+					headers = map[string][]string{"x-idaas-request-id": {"req-header"}}
+					wantID = "req-header"
 				}
 				if format == "oauth" {
 					response["error"], response["error_description"] = tc.code, secret
@@ -290,5 +290,14 @@ func TestGetStsCredential_ReturnsIndependentSnapshot(t *testing.T) {
 	}
 	if first == second || second.AccessKeyId != "AKID123" || second.Expiration.IsZero() {
 		t.Fatal("credential snapshots share mutable cache state")
+	}
+}
+
+func TestPamUnsafeHeaderKeepsValidBodyID(t *testing.T) {
+	response := &sdkdomain.HttpResponse{StatusCode: 403, Body: []byte(`{"request_id":"reqpre_body","error":"bad code"}`), Headers: map[string][]string{"X-IDaaS-Request-ID": {"opaque value"}}}
+	p := newProviderWithFake(t, &fakeHttpClient{resp: response}, &fakeOidcTokenProvider{token: "test-token"})
+	_, err := p.GetStsCredential()
+	if sdkerrors.RequestIdOf(err) != "reqpre_body" || !sdkerrors.HasCode(err, "403") {
+		t.Fatalf("错误元数据过滤或请求 ID 回退异常：%v", err)
 	}
 }

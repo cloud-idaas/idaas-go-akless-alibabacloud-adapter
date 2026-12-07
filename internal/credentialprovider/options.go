@@ -29,6 +29,10 @@ type credentialsProviderConfig struct {
 	roleArn                string
 	connectTimeout         int
 	readTimeout            int
+	unsafeIgnoreSSLCert    bool
+	useEnvProxy            *bool
+	useHttpsProxy          *bool
+	httpsProxy             *string
 	httpClient             http.HttpClient // 未导出，仅用于测试注入 fake client
 	logger                 logger.Logger   // 日志实现；未注入时构造器回退 logger.Default()
 	preflight              bool            // 构造期预检：立即换取一次 STS 验证链路，失败 fail-fast
@@ -65,8 +69,8 @@ func WithOidcTokenProvider(p provider.OidcTokenProvider) CredentialsProviderOpti
 
 // WithDeveloperApiEndpoint 设置 PAM Developer API 端点。
 //
-// 端点会被 normalizeEndpoint 规范化（与 Python 适配层 urlparse 语义对齐）：
-// 去除前后空白与尾部斜杠；已带 http:// 或 https:// 则保留该 scheme（不强制升级），
+// 端点会去除首尾 ASCII 空格和路径尾部斜杠，并拒绝换行、制表符等控制字符。
+// 已带 http:// 或 https:// 则保留该 scheme（不强制升级），
 // 无协议前缀时默认补 https://。显式声明 http:// 的内网/开发环境不会被改写；
 // 是否让 Bearer Token 走明文由调用方自负。path 部分保留（支持 PAM 部署在反向
 // 代理子路径下）；query/fragment 不属于端点语义，会被丢弃。
@@ -110,6 +114,42 @@ func WithConnectTimeout(timeout int) CredentialsProviderOption {
 func WithReadTimeout(timeout int) CredentialsProviderOption {
 	return func(c *credentialsProviderConfig) {
 		c.readTimeout = timeout
+	}
+}
+
+// WithUnsafeIgnoreSSLCert 默认校验 PAM 服务器证书，独立于 Core；显式开启时跳过校验，令牌与 STS 凭据可能被截获，仅限本地调试。
+func WithUnsafeIgnoreSSLCert(ignore bool) CredentialsProviderOption {
+	return func(c *credentialsProviderConfig) {
+		c.unsafeIgnoreSSLCert = ignore
+	}
+}
+
+// WithUseEnvProxy 选择环境代理策略，同时清除之前设置或从 Core 继承的显式代理开关和地址。
+// 如需显式代理优先，请在此选项之后设置 WithUseHttpsProxy 和 WithHttpsProxy。
+func WithUseEnvProxy(enabled bool) CredentialsProviderOption {
+	return func(c *credentialsProviderConfig) {
+		c.useEnvProxy = &enabled
+		c.useHttpsProxy = nil
+		c.httpsProxy = nil
+	}
+}
+
+// WithUseHttpsProxy enables or disables explicit HTTPS proxy routing for PAM HTTPS requests.
+func WithUseHttpsProxy(enabled bool) CredentialsProviderOption {
+	return func(c *credentialsProviderConfig) {
+		c.useEnvProxy = nil
+		c.useHttpsProxy = &enabled
+	}
+}
+
+// WithHttpsProxy 指定 PAM 的 HTTP(S) 代理；非空地址启用代理，空地址选择直连。
+// 支持代理认证，构造失败时隐藏代理地址。后设置的 WithUseEnvProxy 会切换回环境代理。
+func WithHttpsProxy(proxyURL string) CredentialsProviderOption {
+	return func(c *credentialsProviderConfig) {
+		enabled := proxyURL != ""
+		c.useEnvProxy = nil
+		c.useHttpsProxy = &enabled
+		c.httpsProxy = &proxyURL
 	}
 }
 

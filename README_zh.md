@@ -28,7 +28,7 @@ IDaaS（身份即服务）Akless 阿里云适配器 Go SDK —— 通过 IDaaS P
 - **无 AK 认证**：用 OIDC Token 经 IDaaS PAM 换取阿里云 STS 临时凭证
 - **多 SDK 适配**：适配四套凭证接口 —— `credentials-go`（通用）、OSS V1 SDK、OSS V2 SDK、SLS SDK
 - **结构化错误**：全部错误有类型（`ClientError`/`ServerError`/`CredentialError`/`ConfigError`）带错误码，支持 `errors.As`
-- **4xx/5xx 严格分流**：4xx → `ClientError`，5xx → `ServerError`。原样透传 PAM 的 `error`/`code`，没有可用错误码时回退为 `PamApiError`；不输出响应体、服务端消息及任意外部错误原因。
+- **4xx/5xx 严格分流**：4xx → `ClientError`，5xx → `ServerError`。透传格式合法的 PAM 协议码，格式非法的非空码回退为 HTTP 错误状态码，缺少码时使用 `PamApiError`；不输出响应体、服务端消息及任意外部错误原因。
 - **包级构造函数与选项**：Go 惯用包级 `Get*` 函数（单参 `roleArn`，其余从已初始化的核心 SDK 单例取）；高级/多实例用法用 functional-options 构造器
 - **可定制超时**：连接超时与读取超时分别配置
 
@@ -36,7 +36,8 @@ IDaaS（身份即服务）Akless 阿里云适配器 Go SDK —— 通过 IDaaS P
 
 - Go >= 1.22
 - 依赖：
-  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.0-beta.4
+  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.1-beta.0
+  - 凭据缓存通过 Core 的 `CacheError.Is` 识别带刷新失败原因的过期错误。覆盖依赖或更新 vendor 时，请保持与所声明 Core 版本一致。
   - github.com/aliyun/credentials-go（通用适配器）
   - github.com/aliyun/aliyun-oss-go-sdk（OSS V1 适配器）
   - github.com/aliyun/alibabacloud-oss-go-sdk-v2（OSS V2 适配器）
@@ -45,6 +46,8 @@ IDaaS（身份即服务）Akless 阿里云适配器 Go SDK —— 通过 IDaaS P
 通用凭证可单独导入 `github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider`。OSS V1、OSS V2、SLS 分别导入 `ossv1`、`ossv2`、`sls`，只编译所用服务的 SDK。旧 `pam` 构造器及具名类型保留原包路径。
 
 从 Core v0.1.0-alpha.3 升级时，自定义 OIDC 提供者需实现 `GetOidcTokenWithContext(ctx) (string, error)`，自定义 Core 凭据提供者需实现 `GetCredentialWithContext(ctx) (credential.IDaaSCredential, error)`。将 ctx 传给底层取票请求，使取消和截止时间生效。
+
+传输异常经过脱敏后，如果无法保留上游错误码或有效 HTTP 错误状态码，将按来源使用以下兜底码：`HttpRequestFailed`, `OAuth2Failed`, `InvalidConfiguration`, `CacheRefreshFailed`, `CredentialRequestFailed`, `ServerError`, `ClientError`。
 
 ## 安装
 
@@ -72,15 +75,10 @@ go get github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/ossv1
 
    ```go
    import (
-       idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
        "github.com/cloud-idaas/idaas-go-core-sdk/factory"
    )
 
-   cfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
-   if err != nil {
-       log.Fatalf("加载 IDaaS 配置失败: %v", err)
-   }
-   if err := factory.InitWithConfig(cfg); err != nil {
+   if err := factory.Init(); err != nil {
        log.Fatalf("初始化 IDaaS 失败: %v", err)
    }
    ```
@@ -99,17 +97,12 @@ import (
 
     "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/ossv1"
     "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider"
-    idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
     "github.com/cloud-idaas/idaas-go-core-sdk/factory"
 )
 
 func main() {
     // 1. 初始化 IDaaS Core SDK
-    idaasCfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
-    if err != nil {
-        log.Fatalf("加载 IDaaS 配置失败: %v", err)
-    }
-    if err := factory.InitWithConfig(idaasCfg); err != nil {
+    if err := factory.Init(); err != nil {
         log.Fatalf("初始化 IDaaS 失败: %v", err)
     }
 
@@ -163,7 +156,7 @@ func genericProvider(roleArn string) (*provider.IDaaSPamAlibabaCloudCredentialsP
 | `pam.GetOSSV2CredentialsProvider(roleArn)` | `(*IDaaSPamOSSV2CredentialsProvider, error)` | OSS V2 SDK CredentialsProvider |
 | `pam.GetSLSCredentialsProvider(roleArn)` | `(*IDaaSPamSLSCredentialsProvider, error)` | SLS SDK CredentialsProvider |
 
-便捷工厂读取已初始化的 Core 配置。`roleArn` 留空时使用 `ALIBABA_CLOUD_ROLE_ARN`。以上工厂均提供 `WithOptions(roleArn, options...)` 版本，支持 `WithDurationSeconds` 等选项。
+便捷工厂继承已初始化的 Core 配置（含 `httpConfiguration` 超时以及当前生效的代理配置：`useHttpsProxy`/`httpsProxy`、`useEnvProxy` 或环境变量 `IDAAS_USE_HTTPS_PROXY`/`HTTPS_PROXY` 快照）。`roleArn` 留空时使用 `ALIBABA_CLOUD_ROLE_ARN`。以上工厂均提供 `WithOptions(roleArn, options...)` 版本，支持 `WithDurationSeconds`、`WithConnectTimeout`、`WithReadTimeout`、`WithUnsafeIgnoreSSLCert`、`WithUseEnvProxy`、`WithUseHttpsProxy`、`WithHttpsProxy` 等选项。
 
 便捷工厂默认要求 HTTPS；开发环境使用 HTTP 须在初始化 Core 时显式启用 `allowInsecureEndpoint`。切换实例时需提供该实例的凭据源。只显式传入 nil 凭据源会返回配置错误。
 
@@ -196,6 +189,10 @@ provider, err := pam.NewIDaaSPamAlibabaCloudCredentialsProvider(
     pam.WithOidcTokenProvider(oidcProvider),  // 可选，直接注入 OIDC Token 来源（优先于 WithCredentialProvider）
     pam.WithConnectTimeout(5000),  // 可选，默认 5000ms
     pam.WithReadTimeout(10000),    // 可选，默认 10000ms
+    pam.WithUnsafeIgnoreSSLCert(false), // 可选，默认 false
+    pam.WithUseEnvProxy(false),         // 可选，未配置显式文件代理时覆盖环境变量 IDAAS_USE_HTTPS_PROXY 开关
+    pam.WithUseHttpsProxy(false),       // 可选，显式启用或禁用代理
+    // pam.WithHttpsProxy("http://proxy.example.com:3128"),
     pam.WithPreflight(),           // 可选，构造期立即换取一次 STS，fail-fast 验证整链路
     pam.WithLogger(l),             // 可选，注入 logger.Logger；未注入回退 logger.Default()
     pam.WithFailureMode(enums.FailureModeStrict), // 可选，enums 来自 Core SDK

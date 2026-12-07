@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/domain"
 
 	"github.com/cloud-idaas/idaas-go-core-sdk/cache"
+	sdkconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
 	sdkconstants "github.com/cloud-idaas/idaas-go-core-sdk/constants"
 	sdkdomain "github.com/cloud-idaas/idaas-go-core-sdk/domain"
 	"github.com/cloud-idaas/idaas-go-core-sdk/enums"
@@ -110,6 +113,9 @@ func newAlibabaCloudCredentialsProvider(cfg *credentialsProviderConfig) (*IDaaSP
 	if cfg.idaasInstanceId == "" {
 		return nil, sdkerrors.NewConfigError(constants.InvalidParameter, "idaasInstanceId cannot be empty", nil)
 	}
+	if hasControlChars(cfg.developerApiEndpoint) {
+		return nil, sdkerrors.NewConfigError(constants.InvalidParameter, "developerApiEndpoint contains a control character", nil)
+	}
 	endpoint := normalizeEndpoint(cfg.developerApiEndpoint)
 	if endpoint == "" {
 		return nil, sdkerrors.NewConfigError(constants.InvalidParameter, "developerApiEndpoint must specify an HTTP(S) host", nil)
@@ -143,6 +149,13 @@ func newAlibabaCloudCredentialsProvider(cfg *credentialsProviderConfig) (*IDaaSP
 	if err != nil {
 		return nil, err
 	}
+	httpClient, err := newHTTPClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.unsafeIgnoreSSLCert && cfg.httpClient == nil && strings.HasPrefix(endpoint, "https://") {
+		pLogger.Warn(context.Background(), "PAM STS 已跳过 TLS 证书校验，令牌与临时凭据可能被截获，仅限本地调试使用")
+	}
 	p := &IDaaSPamAlibabaCloudCredentialsProvider{
 		userAgent:            userAgent,
 		durationSeconds:      cfg.durationSeconds,
@@ -154,7 +167,7 @@ func newAlibabaCloudCredentialsProvider(cfg *credentialsProviderConfig) (*IDaaSP
 		developerApiEndpoint: endpoint,
 		// PathEscape 防御性转义 instanceId，避免异常输入破坏 URL path 结构。
 		developerApiPath: fmt.Sprintf(constants.ObtainAccessCredentialPath, url.PathEscape(cfg.idaasInstanceId)),
-		httpClient:       newHTTPClient(cfg),
+		httpClient:       httpClient,
 		logger:           pLogger,
 	}
 
@@ -213,7 +226,7 @@ func (p *IDaaSPamAlibabaCloudCredentialsProvider) GetStsCredentialWithContext(ct
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	result, err := p.supplier.GetWithContext(ctx)
+	result, err := p.supplier.GetWithContextAndCause(ctx)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, sdkerrors.NewCacheError(sdkconstants.ClientRequestCanceled,
 			"credential request canceled or deadline exceeded", safeCredentialCause(ctxErr))
@@ -336,16 +349,14 @@ func (p *IDaaSPamAlibabaCloudCredentialsProvider) refreshCredential(
 		return nil, sdkerrors.NewCredentialError(constants.HttpError, "failed to call PAM API", safeCredentialCause(err))
 	}
 
+	if httpResponse == nil {
+		return nil, sdkerrors.NewCredentialError(constants.HttpError, "empty PAM HTTP response", nil)
+	}
+
 	// 4. 非 2xx：按 4xx/5xx 分流抛错。
 	if !httpResponse.IsSuccess() {
 		code, msg := parsePamError(httpResponse.Body, httpResponse.StatusCode)
-		requestID := httpResponse.RequestId()
-		for name, values := range httpResponse.Headers {
-			if strings.EqualFold(name, "X-IDaaS-Request-ID") && len(values) > 0 && values[0] != "" {
-				requestID = values[0]
-				break
-			}
-		}
+		requestID := pamRequestID(httpResponse)
 		if httpResponse.StatusCode >= 500 {
 			return nil, sdkerrors.NewServerError(code, msg, httpResponse.StatusCode, nil).WithRequestId(requestID)
 		}
@@ -437,25 +448,189 @@ func parsePamError(body []byte, statusCode int) (code, msg string) {
 		Code  string `json:"code"`
 	}
 	if err := json.Unmarshal(body, &errResp); err == nil {
-		if errResp.Error != "" {
+		if safeErrorCodePattern.MatchString(errResp.Error) {
 			code = errResp.Error
-		} else if errResp.Code != "" {
+		} else if safeErrorCodePattern.MatchString(errResp.Code) {
 			code = errResp.Code
+		} else if (errResp.Error != "" || errResp.Code != "") && statusCode >= 400 && statusCode <= 599 {
+			code = strconv.Itoa(statusCode)
 		}
 	}
 	msg = fmt.Sprintf("PAM API returned status %d", statusCode)
 	return code, msg
 }
 
-// 外部错误可能包含凭据；仅保留可安全传播的 context 哨兵。
+var (
+	safeErrorCodePattern = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9_.-]{0,127}|[3-5][0-9]{2})$`)
+	safeRequestIDPattern = regexp.MustCompile(`^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|(?i:(?:req|trace)[_.:-][a-z0-9_.:-]{1,120}|req(?:pre|daily|zdaily)_[a-z0-9_-]{1,119}|[0-7][0-9a-hjkmnp-tv-z]{25}))$`)
+)
+
+var safeTransportMessages = map[string]string{
+	sdkconstants.ConnectTimeOut:     "Connect Timeout",
+	sdkconstants.ReadTimeOut:        "Read Timeout",
+	sdkconstants.TlsHandshakeFailed: "TLS handshake or certificate verification failed",
+	sdkconstants.ProxyError:         "Proxy connection or tunnel negotiation failed",
+	sdkconstants.ProxyConnectError:  "Proxy connection timed out",
+	sdkconstants.DnsLookupFailed:    "DNS resolution failed",
+	sdkconstants.ConnectionReset:    "Connection reset by peer",
+	sdkconstants.ConnectionRefused:  "Connection refused",
+	sdkconstants.ConnectError:       "Connection failed",
+	sdkconstants.ResponseTruncated:  "Response body truncated",
+	sdkconstants.ResponseTooLarge:   "Response body exceeded size limit",
+	sdkconstants.InvalidURL:         "Invalid request URL",
+}
+
+// pamRequestID 按稳定顺序选择首个合法的专用响应头值，最后回退到通用请求 ID。
+func pamRequestID(response *sdkdomain.HttpResponse) string {
+	return response.RequestIdMatching(safeRequestIDPattern.MatchString, "X-IDaaS-Request-ID")
+}
+
+func safeRequestID(value string) string {
+	if safeRequestIDPattern.MatchString(value) {
+		return value
+	}
+	return ""
+}
+
+// safeCredentialCause 仅保留可安全公开的错误分类、请求 ID 和取消原因。
 func safeCredentialCause(err error) error {
-	if errors.Is(err, context.Canceled) {
-		return context.Canceled
+	// 限制异常实现不断生成新节点或超宽分支时的资源消耗，超限仅保留已识别的分类。
+	const maxNodes = 4096
+	seen := make(map[error]struct{})
+	nodes := []error{err}
+	var sentinelCause error
+	for i := 0; i < len(nodes); i++ {
+		node := nonNilCredential(nodes[i])
+		if node == nil {
+			continue
+		}
+		// 仅对可安全比较的错误去重，避免带切片字段的错误作为 map 键引发 panic。
+		if reflect.ValueOf(node).Comparable() {
+			if _, ok := seen[node]; ok {
+				continue
+			}
+			seen[node] = struct{}{}
+		}
+		// 保留自定义 Is 的哨兵语义，避免 errors.Is 先递归访问带类型 nil 的子节点。
+		matcher, matches := node.(interface{ Is(error) bool })
+		switch {
+		case node == context.Canceled || (matches && matcher.Is(context.Canceled)):
+			sentinelCause = context.Canceled
+		case node == context.DeadlineExceeded || (matches && matcher.Is(context.DeadlineExceeded)):
+			if sentinelCause == nil {
+				sentinelCause = context.DeadlineExceeded
+			}
+		}
+		// 同时支持单层包装和 errors.Join；限制遍历总量以容忍自定义错误中的环。
+		if len(nodes) < maxNodes {
+			switch wrapped := node.(type) {
+			case interface{ Unwrap() []error }:
+				children := wrapped.Unwrap()
+				nodes = append(nodes, children[:min(len(children), maxNodes-len(nodes))]...)
+			case interface{ Unwrap() error }:
+				nodes = append(nodes, wrapped.Unwrap())
+			}
+		}
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return context.DeadlineExceeded
+
+	// 优先保留 OAuth 协议错误，避免外层包装掩盖状态或反射未经信任的错误码。
+	for _, node := range nodes {
+		if oauth, ok := node.(*sdkerrors.OAuth2Error); ok && oauth != nil {
+			clean := oauth.Sanitized(sentinelCause).WithRequestId(safeRequestID(oauth.RequestId()))
+			if clean.HTTPStatus >= 500 {
+				return sdkerrors.NewServerError(clean.OAuthCode, "OAuth2 token request failed", clean.HTTPStatus, clean).WithRequestId(clean.RequestId())
+			}
+			return clean
+		}
 	}
-	return nil
+
+	var fallback *sdkerrors.CredentialError
+	for _, curr := range nodes {
+		if nonNilCredential(curr) == nil {
+			continue
+		}
+		if sanitized := sanitizeClassifiedSDKError(curr, sentinelCause); sanitized != nil {
+			if credErr, ok := sanitized.(*sdkerrors.CredentialError); ok {
+				if fallback == nil {
+					fallback = credErr
+				}
+			} else {
+				return sanitized
+			}
+		}
+	}
+	if fallback != nil {
+		return fallback
+	}
+	return sentinelCause
+}
+
+func sanitizeClassifiedSDKError(err error, sentinelCause error) error {
+	safeCode := func(raw string, status int, defaultCode string) string {
+		if safeErrorCodePattern.MatchString(raw) {
+			return raw
+		}
+		if status >= 400 && status <= 599 {
+			return strconv.Itoa(status)
+		}
+		return defaultCode
+	}
+	safeStatus := func(status int) int {
+		if status >= 100 && status <= 599 {
+			return status
+		}
+		return 0
+	}
+	reqID := ""
+	if typed, ok := err.(sdkerrors.IDaaSError); ok {
+		reqID = safeRequestID(typed.RequestId())
+	}
+
+	switch e := err.(type) {
+	case *sdkerrors.HttpError:
+		if e == nil {
+			return nil
+		}
+		status := safeStatus(e.StatusCode)
+		if msg, ok := safeTransportMessages[e.Code]; ok {
+			return sdkerrors.NewHttpError(e.Code, msg, status, sentinelCause).WithRequestId(reqID)
+		}
+		code := safeCode(e.Code, status, constants.HttpRequestFailed)
+		return sdkerrors.NewHttpError(code, "HTTP request failed", status, sentinelCause).WithRequestId(reqID)
+	case *sdkerrors.ServerError:
+		if e == nil {
+			return nil
+		}
+		status := safeStatus(e.StatusCode)
+		return sdkerrors.NewServerError(safeCode(e.Code, status, constants.ServerError), "Server request failed", status, sentinelCause).WithRequestId(reqID)
+	case *sdkerrors.ClientError:
+		if e == nil {
+			return nil
+		}
+		return sdkerrors.NewClientError(safeCode(e.Code, 0, constants.ClientError), "Client request failed", sentinelCause).WithRequestId(reqID)
+	case *sdkerrors.ConfigError:
+		if e == nil {
+			return nil
+		}
+		return sdkerrors.NewConfigError(safeCode(e.Code, 0, constants.InvalidConfiguration), "Invalid configuration", sentinelCause).WithRequestId(reqID)
+	case *sdkerrors.ConcurrentOperationError:
+		if e == nil {
+			return nil
+		}
+		return sdkerrors.NewConcurrentOperationError("Concurrent credential refresh failed", sentinelCause).WithRequestId(reqID)
+	case *sdkerrors.CacheError:
+		if e == nil {
+			return nil
+		}
+		return sdkerrors.NewCredentialError(safeCode(e.Code, 0, constants.CacheRefreshFailed), "Credential cache refresh failed", sentinelCause).WithRequestId(reqID)
+	case *sdkerrors.CredentialError:
+		if e == nil {
+			return nil
+		}
+		return sdkerrors.NewCredentialError(safeCode(e.Code, 0, constants.CredentialRequestFailed), "Credential acquisition failed", sentinelCause).WithRequestId(reqID)
+	default:
+		return nil
+	}
 }
 
 // parseUTCDate accepts RFC3339 (including fractional seconds) and legacy space-separated dates.
@@ -477,13 +652,21 @@ func parseUTCDate(dateStr string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("invalid expiration date")
 }
 
-// normalizeEndpoint 规范化 PAM Developer API 端点。
-//
-// 与 Python 适配层（urlparse 语义）对齐：去除前后空白与尾部斜杠；若端点已带
-// http:// 或 https:// 协议则保留该 scheme（不强制升级），无协议时默认补 https://。
-// 这样显式声明 http:// 的内网/开发环境不会被静默改写；Bearer 是否走明文由调用方自负。
+func hasControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeEndpoint 去除首尾 ASCII 空格与路径尾斜杠，拒绝控制字符，缺省协议为 HTTPS。
 func normalizeEndpoint(endpoint string) string {
-	s := strings.TrimSpace(endpoint)
+	s := strings.Trim(endpoint, " ")
+	if s == "" || hasControlChars(s) {
+		return ""
+	}
 	if !strings.Contains(s, "://") {
 		s = "https://" + s
 	}
@@ -491,6 +674,15 @@ func normalizeEndpoint(endpoint string) string {
 	if err != nil || parsed.Hostname() == "" || parsed.User != nil ||
 		(parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return ""
+	}
+	if strings.HasSuffix(parsed.Host, ":") {
+		return ""
+	}
+	if port := parsed.Port(); port != "" {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || number == 0 {
+			return ""
+		}
 	}
 	return parsed.Scheme + "://" + parsed.Host + strings.TrimRight(parsed.EscapedPath(), "/")
 }
@@ -500,11 +692,19 @@ func strPtr(s string) *string {
 }
 
 // newHTTPClient 解析 HTTP 客户端：优先用注入的（测试），否则用核心 SDK 默认客户端。
-func newHTTPClient(cfg *credentialsProviderConfig) sdkhttp.HttpClient {
+func newHTTPClient(cfg *credentialsProviderConfig) (sdkhttp.HttpClient, error) {
 	if cfg.httpClient != nil {
-		return cfg.httpClient
+		return cfg.httpClient, nil
 	}
-	return sdkhttp.NewDefaultHttpClient(cfg.connectTimeout, cfg.readTimeout)
+	return sdkhttp.NewDefaultHttpClientWithProxy(&sdkconfig.HttpConfiguration{
+		ConnectTimeout:      cfg.connectTimeout,
+		ReadTimeout:         cfg.readTimeout,
+		UnsafeIgnoreSSLCert: cfg.unsafeIgnoreSSLCert,
+	}, &sdkconfig.ProxyConfiguration{
+		UseEnvProxy:   cfg.useEnvProxy,
+		UseHttpsProxy: cfg.useHttpsProxy,
+		HttpsProxy:    cfg.httpsProxy,
+	})
 }
 
 // --- 字段暴露（与 idaas-go-akless-aws-adapter 对齐）---

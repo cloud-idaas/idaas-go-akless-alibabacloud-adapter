@@ -184,6 +184,17 @@ func TestNormalizeEndpoint(t *testing.T) {
 		{"https://api.x.com/pam", "https://api.x.com/pam"},              // 保留 path（支持反代子路径部署）
 		{"https://gw.internal/pam-api/", "https://gw.internal/pam-api"}, // 保留 path、strip 尾斜杠
 		{"https://api.x.com", "https://api.x.com"},                      // 无 path 不追加
+		{"https://api.x.com:0", ""},
+		{"https://api.x.com:/path", ""},
+		{"https://[::1]:/path", ""},
+		{"https://api.x.com:000", ""},
+		{"https://api.x.com:65536", ""},
+		{"https://api.x.com:00080", "https://api.x.com:00080"},
+		{"https://api\x7f.x.com", ""},
+		{"https://api\u0080.x.com", ""},
+		{"https://api.x.com\n", ""},
+		{"\thttps://api.x.com", ""},
+		{"https://api.x.com\r\nInjected", ""},
 		{"", ""},
 	}
 	for _, c := range cases {

@@ -19,6 +19,14 @@ func TestWireContractConstants(t *testing.T) {
 		{"PAMExpiration", PAMExpiration, "expiration"},
 
 		// --- SDK error codes ---
+		{"HttpRequestFailed", HttpRequestFailed, "HttpRequestFailed"},
+		{"OAuthRequestFailed", OAuthRequestFailed, "OAuthRequestFailed"},
+		{"InvalidConfiguration", InvalidConfiguration, "InvalidConfiguration"},
+		{"CacheRefreshFailed", CacheRefreshFailed, "CacheRefreshFailed"},
+		{"CredentialRequestFailed", CredentialRequestFailed, "CredentialRequestFailed"},
+		{"ServerError", ServerError, "ServerError"},
+		{"ClientError", ClientError, "ClientError"},
+
 		{"InvalidParameter", InvalidParameter, "InvalidParameter"},
 		{"OidcTokenError", OidcTokenError, "OidcTokenError"},
 		{"HttpError", HttpError, "HttpError"},

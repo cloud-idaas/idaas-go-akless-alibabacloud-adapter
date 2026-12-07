@@ -42,7 +42,15 @@ func TestLegacyProviderSharesCredentialsWithServicePackage(t *testing.T) {
 	}))
 	defer server.Close()
 	initCoreFactoryWithEndpoint(t, server.URL)
-	p, err := GetAlibabaCloudCredentialsProviderWithOptions("test-role", WithDurationSeconds(900), WithDurationSeconds(1800))
+	p, err := GetAlibabaCloudCredentialsProviderWithOptions(
+		"test-role",
+		WithDurationSeconds(900),
+		WithDurationSeconds(1800),
+		WithUnsafeIgnoreSSLCert(false),
+		WithUseEnvProxy(false),
+		WithUseHttpsProxy(false),
+		WithHttpsProxy(""),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

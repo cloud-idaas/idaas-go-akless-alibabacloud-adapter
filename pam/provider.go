@@ -105,6 +105,28 @@ func WithReadTimeout(timeout int) CredentialsProviderOption {
 	return legacyOption(base.WithReadTimeout(timeout))
 }
 
+// WithUnsafeIgnoreSSLCert 默认校验 PAM 服务器证书，独立于 Core；显式开启时跳过校验，令牌与 STS 凭据可能被截获，仅限本地调试。
+func WithUnsafeIgnoreSSLCert(ignore bool) CredentialsProviderOption {
+	return legacyOption(base.WithUnsafeIgnoreSSLCert(ignore))
+}
+
+// WithUseEnvProxy 选择环境代理策略，同时清除之前设置或从 Core 继承的显式代理开关和地址。
+// 如需显式代理优先，请在此选项之后设置 WithUseHttpsProxy 和 WithHttpsProxy。
+func WithUseEnvProxy(enabled bool) CredentialsProviderOption {
+	return legacyOption(base.WithUseEnvProxy(enabled))
+}
+
+// WithUseHttpsProxy enables or disables explicit HTTPS proxy routing for PAM HTTPS requests.
+func WithUseHttpsProxy(enabled bool) CredentialsProviderOption {
+	return legacyOption(base.WithUseHttpsProxy(enabled))
+}
+
+// WithHttpsProxy 指定 PAM 的 HTTP(S) 代理；非空地址启用代理，空地址选择直连。
+// 支持代理认证，构造失败时隐藏代理地址。后设置的 WithUseEnvProxy 会切换回环境代理。
+func WithHttpsProxy(proxyURL string) CredentialsProviderOption {
+	return legacyOption(base.WithHttpsProxy(proxyURL))
+}
+
 // WithLogger 注入日志实现，接收核心 SDK 的 logger.Logger 接口。
 func WithLogger(l logger.Logger) CredentialsProviderOption {
 	return legacyOption(base.WithLogger(l))
