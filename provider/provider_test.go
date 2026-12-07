@@ -46,6 +46,8 @@ func TestLightweightProvider(t *testing.T) {
 		provider.WithDeveloperApiEndpoint(server.URL), provider.WithIdaasInstanceId("instance"),
 		provider.WithRoleArn("role"), provider.WithOidcTokenProvider(tokenSource{}),
 		provider.WithDurationSeconds(1800), provider.WithFailureMode(enums.FailureModeStrict),
+		provider.WithUnsafeIgnoreSSLCert(false), provider.WithUseEnvProxy(false),
+		provider.WithUseHttpsProxy(false), provider.WithHttpsProxy(""),
 		provider.WithPreflight(),
 	)
 	if err != nil {

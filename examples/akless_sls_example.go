@@ -17,7 +17,6 @@ import (
 
 	"github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider"
 	slsadapter "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/sls"
-	idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
 	"github.com/cloud-idaas/idaas-go-core-sdk/factory"
 )
 
@@ -29,11 +28,7 @@ func main() {
 	}
 
 	// 1. Initialize IDaaS Core SDK.
-	idaasCfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
-	if err != nil {
-		log.Fatalf("Failed to load IDaaS config: %v", err)
-	}
-	if err := factory.InitWithConfig(idaasCfg); err != nil {
+	if err := factory.Init(); err != nil {
 		log.Fatalf("Failed to initialize IDaaS: %v", err)
 	}
 

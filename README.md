@@ -28,7 +28,7 @@ Go SDK for IDaaS (Identity as a Service) AKless Alibaba Cloud Adapter — Enable
 - **AK-free Authentication**: Uses OIDC Token to obtain Alibaba Cloud STS temporary credentials via IDaaS PAM
 - **Multi-SDK Compatible**: Adapts four credential-provider interfaces — `credentials-go` (generic), OSS V1 SDK, OSS V2 SDK, and SLS SDK
 - **Structured Errors**: All errors are typed (`ClientError`/`ServerError`/`CredentialError`/`ConfigError`) with error codes, supporting `errors.As`
-- **Strict 4xx/5xx Split**: 4xx → `ClientError`, 5xx → `ServerError`. PAM `error`/`code` values pass through unchanged; responses without a usable code fall back to `PamApiError`. Response bodies, server messages and arbitrary external error causes are omitted.
+- **Strict 4xx/5xx Split**: 4xx → `ClientError`, 5xx → `ServerError`. PAM protocol codes matching the supported format pass through. Malformed nonempty codes fall back to the HTTP error status. Missing codes fall back to `PamApiError`. Response bodies, server messages and arbitrary external error causes are omitted.
 - **Package-level Constructors & Options**: Idiomatic Go package-level `Get*` functions (single `roleArn` arg, the rest pulled from the initialized Core SDK singleton); functional-options constructor for advanced / multi-instance use
 - **Customizable Timeouts**: Supports separate connect and read timeout configuration
 
@@ -36,7 +36,8 @@ Go SDK for IDaaS (Identity as a Service) AKless Alibaba Cloud Adapter — Enable
 
 - Go >= 1.22
 - Dependencies:
-  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.0-beta.4
+  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.1-beta.0
+  - Credential caching relies on Core’s `CacheError.Is` to identify expired values with a refresh failure. Keep replacements and vendored copies consistent with the declared Core version.
   - github.com/aliyun/credentials-go (generic adapter)
   - github.com/aliyun/aliyun-oss-go-sdk (OSS V1 adapter)
   - github.com/aliyun/alibabacloud-oss-go-sdk-v2 (OSS V2 adapter)
@@ -45,6 +46,8 @@ Go SDK for IDaaS (Identity as a Service) AKless Alibaba Cloud Adapter — Enable
 For generic credentials, import `github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider`. Import `ossv1`, `ossv2` or `sls` to build just the selected service SDK. Existing `pam` constructors and their named Go types retain their original package path.
 
 From Core v0.1.0-alpha.3, update custom OIDC providers to implement `GetOidcTokenWithContext(ctx) (string, error)` and custom Core credential providers to implement `GetCredentialWithContext(ctx) (credential.IDaaSCredential, error)`. Pass the context through to the token request so cancellation and deadlines take effect.
+
+When a sanitized cause has neither a usable upstream code nor an HTTP error status, its fallback code depends on the source: `HttpRequestFailed`, `OAuth2Failed`, `InvalidConfiguration`, `CacheRefreshFailed`, `CredentialRequestFailed`, `ServerError`, `ClientError`.
 
 ## Installation
 
@@ -72,15 +75,10 @@ Initialize the IDaaS Core factory before using a convenience constructor. With t
 
    ```go
    import (
-       idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
        "github.com/cloud-idaas/idaas-go-core-sdk/factory"
    )
 
-   cfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
-   if err != nil {
-       log.Fatalf("Failed to load IDaaS config: %v", err)
-   }
-   if err := factory.InitWithConfig(cfg); err != nil {
+   if err := factory.Init(); err != nil {
        log.Fatalf("Failed to initialize IDaaS: %v", err)
    }
    ```
@@ -99,17 +97,12 @@ import (
 
     "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/ossv1"
     "github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider"
-    idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
     "github.com/cloud-idaas/idaas-go-core-sdk/factory"
 )
 
 func main() {
     // 1. Initialize IDaaS Core SDK
-    idaasCfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
-    if err != nil {
-        log.Fatalf("Failed to load IDaaS config: %v", err)
-    }
-    if err := factory.InitWithConfig(idaasCfg); err != nil {
+    if err := factory.Init(); err != nil {
         log.Fatalf("Failed to initialize IDaaS: %v", err)
     }
 
@@ -163,7 +156,7 @@ func genericProvider(roleArn string) (*provider.IDaaSPamAlibabaCloudCredentialsP
 | `pam.GetOSSV2CredentialsProvider(roleArn)` | `(*IDaaSPamOSSV2CredentialsProvider, error)` | OSS V2 SDK CredentialsProvider |
 | `pam.GetSLSCredentialsProvider(roleArn)` | `(*IDaaSPamSLSCredentialsProvider, error)` | SLS SDK CredentialsProvider |
 
-These constructors read the initialized Core configuration. An empty `roleArn` uses `ALIBABA_CLOUD_ROLE_ARN`. Each has a `WithOptions(roleArn, options...)` variant for options such as `WithDurationSeconds`.
+These constructors inherit the initialized Core configuration (including `httpConfiguration` timeouts and the active resolved proxy settings from `useHttpsProxy`/`httpsProxy`, `useEnvProxy`, or `IDAAS_USE_HTTPS_PROXY`/`HTTPS_PROXY`). An empty `roleArn` uses `ALIBABA_CLOUD_ROLE_ARN`. Each has a `WithOptions(roleArn, options...)` variant for options such as `WithDurationSeconds`, `WithConnectTimeout`, `WithReadTimeout`, `WithUnsafeIgnoreSSLCert`, `WithUseEnvProxy`, `WithUseHttpsProxy`, and `WithHttpsProxy`.
 
 The Core-backed factory requires HTTPS unless Core was initialized with `allowInsecureEndpoint` for development. To switch instances, supply a credential source for the target instance. Explicitly passing only a nil source is a configuration error.
 
@@ -196,6 +189,10 @@ provider, err := pam.NewIDaaSPamAlibabaCloudCredentialsProvider(
     pam.WithOidcTokenProvider(oidcProvider),  // optional, direct OIDC source (takes precedence over WithCredentialProvider)
     pam.WithConnectTimeout(5000),  // optional, default 5000ms
     pam.WithReadTimeout(10000),    // optional, default 10000ms
+    pam.WithUnsafeIgnoreSSLCert(false), // optional, default false
+    pam.WithUseEnvProxy(false),         // optional, overrides IDAAS_USE_HTTPS_PROXY fallback when explicit proxy URL is unset
+    pam.WithUseHttpsProxy(false),       // optional, enables or disables explicit proxy settings
+    // pam.WithHttpsProxy("http://proxy.example.com:3128"),
     pam.WithPreflight(),           // optional, construction-time STS exchange to fail-fast validate the chain
     pam.WithLogger(l),             // optional, logger.Logger injection; defaults to logger.Default()
     pam.WithFailureMode(enums.FailureModeStrict), // optional; enums is from the Core SDK

@@ -2,15 +2,18 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [v0.1.1-beta.1] (unreleased)
+
+Endpoints accept surrounding ASCII spaces. Control characters, including tabs and CRLF at either end, now cause a configuration error. Remove these characters from existing endpoint settings before upgrading.
 
 ### Added
 - Use the `ossv1`, `ossv2` and `sls` packages for service-specific credentials without importing unrelated cloud SDKs.
 - `WithUserAgentConfiguration(*config.HttpConfiguration)` configures adapter User-Agent metadata. Convenience constructors inherit the Core SDK settings.
 - `WithFailureMode(enums.FailureModeStrict)` opts the STS cache into strict refresh failures; existing callers retain LENIENT fallback.
+- `WithUnsafeIgnoreSSLCert(bool)`, `WithUseEnvProxy(bool)`, `WithUseHttpsProxy(bool)`, and `WithHttpsProxy(string)` options in `provider` and `pam`; convenience constructors inherit Core `HttpConfiguration` timeouts and frozen `factory.GetProxyConfig()` proxy settings.
 
 ### Changed
-- Upgrade the required `idaas-go-core-sdk` version to `v0.1.0-beta.4`.
+- Upgrade the required `idaas-go-core-sdk` version to `v0.1.1-beta.0`.
 - `GetOIDCToken()` is deprecated and returns an empty string. Obtain tokens directly from the configured Core credential provider when needed.
 - Use the `provider` package for generic credentials without compiling OSS or SLS. The `pam` constructors remain available.
 - Set the SLS dependency baseline to `aliyun-log-go-sdk v0.1.69`, retaining Go 1.22 compatibility and the existing credentials-provider interface.
@@ -27,6 +30,7 @@ All notable changes to this project are documented here.
 - Use the earlier parent/token expiration for cache deadlines and reject invalid supplied expiration fields.
 - Return independent STS snapshots to prevent callers from mutating cached credentials.
 - Remove the transitive `klauspost/compress` dependency affected by GO-2026-6865 from the default module graph.
+- Preserve sanitized, detached SDK error classifications (`ProxyError`, `ProxyConnectError`, `TlsHandshakeFailed`, `ConnectTimeOut`, `ReadTimeOut`, `ConnectionRefused`, `ConnectError`, `OAuth2Error` code/status/requestId) across `safeCredentialCause` without exposing raw transport messages or response bodies, retain expired-cache refresh failure causes from Core (`IDAAS_USE_HTTPS_PROXY` / `HTTPS_PROXY` alignment), and reject embedded control characters or `:0` ports in PAM endpoints.
 
 ## [0.1.0-beta.3] - 2026-10-27
 

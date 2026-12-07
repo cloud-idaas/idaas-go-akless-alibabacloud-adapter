@@ -36,6 +36,27 @@ func GetAlibabaCloudCredentialsProviderWithOptions(roleArn string, options ...Cr
 		WithRoleArn(roleArn),
 		WithUserAgentConfiguration(coreConfig.HttpConfiguration),
 	}
+	if coreConfig.HttpConfiguration != nil {
+		if coreConfig.HttpConfiguration.ConnectTimeout > 0 {
+			defaults = append(defaults, WithConnectTimeout(coreConfig.HttpConfiguration.ConnectTimeout))
+		}
+		if coreConfig.HttpConfiguration.ReadTimeout > 0 {
+			defaults = append(defaults, WithReadTimeout(coreConfig.HttpConfiguration.ReadTimeout))
+		}
+	}
+	// 先应用环境代理选项（它会清空显式设置），再恢复 Core 快照中的显式代理开关和地址。
+	proxyCfg := factory.GetProxyConfig()
+	if proxyCfg != nil {
+		if proxyCfg.UseEnvProxy != nil {
+			defaults = append(defaults, WithUseEnvProxy(*proxyCfg.UseEnvProxy))
+		}
+		if proxyCfg.UseHttpsProxy != nil {
+			defaults = append(defaults, WithUseHttpsProxy(*proxyCfg.UseHttpsProxy))
+		}
+		if proxyCfg.HttpsProxy != nil && (proxyCfg.UseHttpsProxy == nil || *proxyCfg.UseHttpsProxy) {
+			defaults = append(defaults, WithHttpsProxy(*proxyCfg.HttpsProxy))
+		}
+	}
 	cfg := applyCredentialsProviderOptions(append(defaults, options...))
 	cfg.requireHTTPS = !coreConfig.AllowInsecureEndpoint
 	if !cfg.credentialSourceSet {
