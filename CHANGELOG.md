@@ -13,7 +13,9 @@ Endpoints accept surrounding ASCII spaces. Control characters, including tabs an
 - `WithUnsafeIgnoreSSLCert(bool)`, `WithUseEnvProxy(bool)`, `WithUseHttpsProxy(bool)`, and `WithHttpsProxy(string)` options in `provider` and `pam`; convenience constructors inherit Core `HttpConfiguration` timeouts and frozen `factory.GetProxyConfig()` proxy settings.
 
 ### Changed
-- Upgrade the required `idaas-go-core-sdk` version to `v0.1.1-beta.0`.
+
+- Use published Core `v0.1.2-beta.0` for coordinated credential refresh and bounded retry diagnostics.
+- Upgrade the required `idaas-go-core-sdk` version to `v0.1.2-beta.0`.
 - `GetOIDCToken()` is deprecated and returns an empty string. Obtain tokens directly from the configured Core credential provider when needed.
 - Use the `provider` package for generic credentials without compiling OSS or SLS. The `pam` constructors remain available.
 - Set the SLS dependency baseline to `aliyun-log-go-sdk v0.1.69`, retaining Go 1.22 compatibility and the existing credentials-provider interface.

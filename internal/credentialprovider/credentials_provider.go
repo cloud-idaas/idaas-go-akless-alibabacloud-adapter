@@ -344,9 +344,9 @@ func (p *IDaaSPamAlibabaCloudCredentialsProvider) refreshCredential(
 	}
 
 	// 3. 执行 HTTP 调用（ExecuteContext 透传 ctx，支持请求级取消与 deadline）。
-	httpResponse, err := p.httpClient.ExecuteContext(ctx, httpRequest)
+	httpResponse, retryMetadata, err := sdkhttp.ExecuteContextWithRetryMetadata(p.httpClient, ctx, httpRequest)
 	if err != nil {
-		return nil, sdkerrors.NewCredentialError(constants.HttpError, "failed to call PAM API", safeCredentialCause(err))
+		return nil, sdkerrors.WithRetryMetadata(sdkerrors.NewCredentialError(constants.HttpError, "failed to call PAM API", safeCredentialCause(err)), retryMetadata)
 	}
 
 	if httpResponse == nil {
@@ -358,9 +358,9 @@ func (p *IDaaSPamAlibabaCloudCredentialsProvider) refreshCredential(
 		code, msg := parsePamError(httpResponse.Body, httpResponse.StatusCode)
 		requestID := pamRequestID(httpResponse)
 		if httpResponse.StatusCode >= 500 {
-			return nil, sdkerrors.NewServerError(code, msg, httpResponse.StatusCode, nil).WithRequestId(requestID)
+			return nil, sdkerrors.WithRetryMetadata(sdkerrors.NewServerError(code, msg, httpResponse.StatusCode, nil).WithRequestId(requestID), retryMetadata)
 		}
-		return nil, sdkerrors.NewClientError(code, msg, nil).WithRequestId(requestID)
+		return nil, sdkerrors.WithRetryMetadata(sdkerrors.NewClientError(code, msg, nil).WithRequestId(requestID), retryMetadata)
 	}
 
 	// 5. 解析响应：cloudAccountRoleAccessCredential.alibabaCloudStsToken。
@@ -493,7 +493,8 @@ func safeRequestID(value string) string {
 }
 
 // safeCredentialCause 仅保留可安全公开的错误分类、请求 ID 和取消原因。
-func safeCredentialCause(err error) error {
+func safeCredentialCause(err error) (result error) {
+	defer func() { result = sdkerrors.CopyRetryMetadata(result, err) }()
 	// 限制异常实现不断生成新节点或超宽分支时的资源消耗，超限仅保留已识别的分类。
 	const maxNodes = 4096
 	seen := make(map[error]struct{})

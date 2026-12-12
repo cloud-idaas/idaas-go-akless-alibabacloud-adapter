@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cloud-idaas/idaas-go-core-sdk/cache"
 	sdkconstants "github.com/cloud-idaas/idaas-go-core-sdk/constants"
 	"github.com/cloud-idaas/idaas-go-core-sdk/enums"
 	sdkerrors "github.com/cloud-idaas/idaas-go-core-sdk/errors"
@@ -104,9 +105,11 @@ func TestCacheContract_PreservesPamErrorsWithoutValidCredentials(t *testing.T) {
 				if value != nil {
 					t.Fatal("no mode may return credentials at the hard expiration boundary")
 				}
-				assertCacheContractPamError(t, err, response.status, response.code)
-				if http.calls != 3 {
-					t.Fatalf("expected a new refresh after expiration, got %d requests", http.calls)
+				if !errors.Is(err, cache.ErrRefreshInBackoff) || !sdkerrors.HasCode(err, response.code) {
+					t.Fatalf("expected cooldown with preserved PAM classification, got %v", err)
+				}
+				if http.calls != 2 {
+					t.Fatalf("wall-clock expiration must not bypass monotonic cooldown, got %d requests", http.calls)
 				}
 				if strings.Contains(strings.Join(log.entries, "\n"), secret) {
 					t.Fatal("refresh diagnostics expose the response description")

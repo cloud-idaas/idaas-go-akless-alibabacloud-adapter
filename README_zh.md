@@ -36,7 +36,7 @@ IDaaS（身份即服务）Akless 阿里云适配器 Go SDK —— 通过 IDaaS P
 
 - Go >= 1.22
 - 依赖：
-  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.1-beta.0
+  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.2-beta.0
   - 凭据缓存通过 Core 的 `CacheError.Is` 识别带刷新失败原因的过期错误。覆盖依赖或更新 vendor 时，请保持与所声明 Core 版本一致。
   - github.com/aliyun/credentials-go（通用适配器）
   - github.com/aliyun/aliyun-oss-go-sdk（OSS V1 适配器）

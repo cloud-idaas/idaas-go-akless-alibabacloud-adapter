@@ -74,10 +74,8 @@ github.com/clbanning/mxj/v2 v2.5.5 h1:oT81vUeEiQQ/DcHbzSytRngP6Ky9O+L+0Bw0zSJag9
 github.com/clbanning/mxj/v2 v2.5.5/go.mod h1:hNiWqW14h+kc+MdF9C6/YoRfjEJoR3ou6tn/Qo+ve2s=
 github.com/clbanning/x2j v0.0.0-20191024224557-825249438eec/go.mod h1:jMjuTZXRI4dUb/I5gc9Hdhagfvm9+RyrPryS/auMzxE=
 github.com/client9/misspell v0.3.4/go.mod h1:qj6jICC3Q7zFZvVWo7KLAzC3yx5G7kyvSDkc90ppPyw=
-github.com/cloud-idaas/idaas-go-core-sdk v0.1.0-beta.4 h1:OtNpBMWGmVeTa4P9oZiB+BwWQraMq+ao0cMtZc9k5BA=
-github.com/cloud-idaas/idaas-go-core-sdk v0.1.0-beta.4/go.mod h1:WAzOoG/8BljdIsCqsv3ne6efqMa00AaF/gXs65vk4Hs=
-github.com/cloud-idaas/idaas-go-core-sdk v0.1.1-beta.0 h1:N2U/JXzK0iyXhwRpR5WrUACDAIvhW6NnzRJp/CUVuwQ=
-github.com/cloud-idaas/idaas-go-core-sdk v0.1.1-beta.0/go.mod h1:WAzOoG/8BljdIsCqsv3ne6efqMa00AaF/gXs65vk4Hs=
+github.com/cloud-idaas/idaas-go-core-sdk v0.1.2-beta.0 h1:mcZMLOYkncPzQbrpHL8zXC0UgMJ+i5zPzx9XFRO+nRk=
+github.com/cloud-idaas/idaas-go-core-sdk v0.1.2-beta.0/go.mod h1:WAzOoG/8BljdIsCqsv3ne6efqMa00AaF/gXs65vk4Hs=
 github.com/cloudflare/golz4 v0.0.0-20150217214814-ef862a3cdc58 h1:F1EaeKL/ta07PY/k9Os/UFtwERei2/XzGemhpGnBKNg=
 github.com/cloudflare/golz4 v0.0.0-20150217214814-ef862a3cdc58/go.mod h1:EOBUe0h4xcZ5GoxqC5SDxFQ8gwyZPKQoEzownBlhI80=
 github.com/cockroachdb/datadriven v0.0.0-20190809214429-80d97fb3cbaa/go.mod h1:zn76sxSg3SzpJ0PPJaLDCu+Bu0Lg3sKTORVIj19EIF8=

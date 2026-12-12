@@ -36,7 +36,7 @@ Go SDK for IDaaS (Identity as a Service) AKless Alibaba Cloud Adapter — Enable
 
 - Go >= 1.22
 - Dependencies:
-  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.1-beta.0
+  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.2-beta.0
   - Credential caching relies on Core’s `CacheError.Is` to identify expired values with a refresh failure. Keep replacements and vendored copies consistent with the declared Core version.
   - github.com/aliyun/credentials-go (generic adapter)
   - github.com/aliyun/aliyun-oss-go-sdk (OSS V1 adapter)
