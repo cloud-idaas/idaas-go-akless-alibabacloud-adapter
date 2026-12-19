@@ -36,7 +36,7 @@ IDaaS（身份即服务）Akless 阿里云适配器 Go SDK —— 通过 IDaaS P
 
 - Go >= 1.22
 - 依赖：
-  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.2-beta.0
+  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.3-beta.0
   - 凭据缓存通过 Core 的 `CacheError.Is` 识别带刷新失败原因的过期错误。覆盖依赖或更新 vendor 时，请保持与所声明 Core 版本一致。
   - github.com/aliyun/credentials-go（通用适配器）
   - github.com/aliyun/aliyun-oss-go-sdk（OSS V1 适配器）
@@ -45,9 +45,9 @@ IDaaS（身份即服务）Akless 阿里云适配器 Go SDK —— 通过 IDaaS P
 
 通用凭证可单独导入 `github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider`。OSS V1、OSS V2、SLS 分别导入 `ossv1`、`ossv2`、`sls`，只编译所用服务的 SDK。旧 `pam` 构造器及具名类型保留原包路径。
 
-从 Core v0.1.0-alpha.3 升级时，自定义 OIDC 提供者需实现 `GetOidcTokenWithContext(ctx) (string, error)`，自定义 Core 凭据提供者需实现 `GetCredentialWithContext(ctx) (credential.IDaaSCredential, error)`。将 ctx 传给底层取票请求，使取消和截止时间生效。
+自定义 OIDC 提供者需实现 `GetOidcTokenWithContext(ctx) (string, error)`，自定义 Core 凭据提供者需实现 `GetCredentialWithContext(ctx) (credential.IDaaSCredential, error)`。将 ctx 传给底层取票请求，使取消和截止时间生效。
 
-传输异常经过脱敏后，如果无法保留上游错误码或有效 HTTP 错误状态码，将按来源使用以下兜底码：`HttpRequestFailed`, `OAuth2Failed`, `InvalidConfiguration`, `CacheRefreshFailed`, `CredentialRequestFailed`, `ServerError`, `ClientError`。
+传输异常经过脱敏后，如果无法保留上游错误码或有效 HTTP 错误状态码，将按来源使用以下兜底码：`HttpRequestFailed`, `OAuth2Error`, `InvalidConfiguration`, `CacheRefreshFailed`, `CredentialRequestFailed`, `ServerError`, `ClientError`。
 
 ## 安装
 
@@ -209,11 +209,22 @@ provider, err := pam.NewIDaaSPamAlibabaCloudCredentialsProvider(
 - **失败语义**：默认与显式 `LENIENT` 使用同一策略，刷新失败时仅允许回退到仍有效的缓存；`WithFailureMode(enums.FailureModeStrict)` 在等待刷新阶段传播失败。无有效缓存时，保留刷新错误的脱敏类型及 PAM 业务错误码；PAM 返回已过期凭据时错误码为 `ExpiredPamCredential`，凭据在交付前过期时为 `CredentialExpired`。Core Token 的失败模式不配置 STS 缓存。刷新诊断通过注入的 logger 输出。
 - **到期时间与快照**：父级 `accessCredentialExpiresAt`（Unix 秒）和 STS `expiration` 存在时均需合法，以较早期限计算刷新及硬过期；任一已提供字段非法则拒绝响应。`GetStsCredential` 返回独立快照，调用方修改不会污染缓存。
 
+## `v0.1.3-beta.0` 升级说明与 STS 重试
+
+将 `github.com/cloud-idaas/idaas-go-core-sdk/errors` 导入为 `coreerrors`。请将依赖 `PamApiError` 等兜底码的分支改为检查 `coreerrors.Classify(err)` 的 `Kind`、`StatusCode`、`ErrorCode` 和 `RequestId`。PAM 保留格式合法的服务端错误码，优先从响应体提取请求 ID，再查 `X-IDaaS-Request-Id` 等响应头。仍可用标准库 `errors.As` 匹配 4xx 的 `ClientError` 和 5xx 的 `ServerError`。POP 返回 HTTP 200、`code=401` 且缺少角色凭据时按 401 处理。
+
+HTTP 400 `Throttling.User` 允许 STS 短重试。`NoPermission.OIDCToken` 表示令牌被拒，请检查 OIDC 断言。可用 `coreerrors.IsThrottling(err)` 区分限流。`coreerrors.IsRetryable(err)` 也包含瞬态错误。
+
+- **冷启动或硬过期**时，只有限流才触发短重试。并发调用共享一轮刷新，首次请求后最多重试 3 次。Equal Jitter 等待依次为 150–300、300–600、550–1100 毫秒，与有效 `Retry-After` 取较大值。2 秒预算限制可安排的退避。延迟唤醒会消耗后续等待额度，已安排的重试仍可在 3500 毫秒软预算和调用期限内发起。
+- **超时预算**从首次请求起计入网络耗时和实际睡眠。若计划等待将使总耗时达到 3500 毫秒软预算，则不再睡眠。发请求前再检查一次，预算耗尽即停止重试。在途请求仍受原有超时约束，跨过预算后返回的有效结果仍可写入。单个调用方等待超时不取消共享刷新。自定义 HTTP 客户端请勿叠加自动重试。
+- **有效期内**续期失败保留有效凭据，本轮不等待重试。预取失败时两种模式均可继续使用有效值。进入 `stale` 后，刷新失败或仍在冷却时仅 `LENIENT` 可回退，`STRICT` 返回错误。两种模式均不交付过期值。
+- **冷却期间**不发请求。从未成功缓存时没有本地冷却。续期或抢救失败时，本地冷却基准依次为 1、2、4、8、10 秒，叠加 0–20% 正抖动。首次硬过期只重置一次本地冷却和计数，限流或 HTTP 503/429 的有效 `Retry-After` 仍生效，最长 60 秒。服务端允许后，首个请求发起抢救，失败后从 1 秒基准重新冷却，成功写入后重置。
+
 ## User-Agent
 
-适配器向 IDaaS PAM 发出的请求包含 `idaas-go-core-sdk/<Core版本>` 和 `idaas-go-akless-alibabacloud-adapter/<适配器自身版本>`。各组件独立读取模块构建版本或显式 `-ldflags -X` 注入值；本地源码替换显示 `0.0.0-dev`。
+适配器向 IDaaS PAM 发出的请求以 `idaas-go-akless-alibabacloud-adapter/<适配器自身版本> idaas-go-core-sdk/<Core版本> Go/<Go版本> OS(<系统>; <架构>)` 开头。各组件独立读取模块构建版本或显式 `-ldflags -X` 注入值；本地源码替换显示 `unknown`。
 
-便捷工厂继承 Core 的 hostname 开关／别名、应用名／版本和部署标签。高级构造器可传入 `WithUserAgentConfiguration(*config.HttpConfiguration)`，类型来自 Core 的 config 包；该选项仅设置 User-Agent 元数据，请求头在构造时校验并生成。
+便捷工厂继承 Core 的 hostname 开关／别名、应用名／版本和部署标签。高级构造器可传入 `WithUserAgentConfiguration(*config.HttpConfiguration)`，类型来自 Core 的 config 包；该选项仅设置 User-Agent 元数据，请求头在构造时按 512 字节预算清洗并生成。
 
 适配器直接调用 PAM REST，不添加未使用的 `idaas-go-pam-client-sdk` 标识。Core 取票请求保留 Core 标识，云服务 SDK 的业务请求头仍由对应官方 SDK 管理。
 

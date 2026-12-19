@@ -12,7 +12,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
-	"regexp"
+
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +29,7 @@ import (
 	sdkhttp "github.com/cloud-idaas/idaas-go-core-sdk/http"
 	"github.com/cloud-idaas/idaas-go-core-sdk/logger"
 	"github.com/cloud-idaas/idaas-go-core-sdk/provider"
+	"github.com/cloud-idaas/idaas-go-core-sdk/retry"
 
 	"github.com/aliyun/credentials-go/credentials"
 )
@@ -179,7 +180,7 @@ func newAlibabaCloudCredentialsProvider(cfg *credentialsProviderConfig) (*IDaaSP
 	p.supplier = cache.NewCachedResultSupplier[*domain.AlibabaCloudStsCredential](
 		p.refreshCredential,
 		enums.StaleValueBehaviorRefresh,
-	).WithTokenPolicy(mode)
+	).WithTokenPolicy(mode).WithColdStartThrottlingRetry(true).WithSafeBackoffDiagnostics()
 
 	// 预检（可选）：立即换取一次 STS 验证链路，配置类错误 fail-fast。
 	if cfg.preflight {
@@ -354,6 +355,10 @@ func (p *IDaaSPamAlibabaCloudCredentialsProvider) refreshCredential(
 	}
 
 	// 4. 非 2xx：按 4xx/5xx 分流抛错。
+	if httpResponse.IsEmbeddedPopUnauthorized(constants.CloudAccountRoleAccessCredential) {
+		err := sdkerrors.NewClientError("401", "PAM API returned status 401", nil).WithRequestId(httpResponse.RequestId())
+		return nil, sdkerrors.WithRetryMetadata(err, retry.Snapshot(401, nil))
+	}
 	if !httpResponse.IsSuccess() {
 		code, msg := parsePamError(httpResponse.Body, httpResponse.StatusCode)
 		requestID := pamRequestID(httpResponse)
@@ -443,14 +448,11 @@ func (p *IDaaSPamAlibabaCloudCredentialsProvider) refreshCredential(
 // parsePamError 透传协议错误码；错误描述仅包含 HTTP 状态。
 func parsePamError(body []byte, statusCode int) (code, msg string) {
 	code = constants.PamApiError
-	var errResp struct {
-		Error string `json:"error"`
-		Code  string `json:"code"`
-	}
+	var errResp sdkdomain.ErrResponse
 	if err := json.Unmarshal(body, &errResp); err == nil {
-		if safeErrorCodePattern.MatchString(errResp.Error) {
+		if sdkerrors.IsBoundedErrorCode(errResp.Error) {
 			code = errResp.Error
-		} else if safeErrorCodePattern.MatchString(errResp.Code) {
+		} else if sdkerrors.IsBoundedErrorCode(errResp.Code) {
 			code = errResp.Code
 		} else if (errResp.Error != "" || errResp.Code != "") && statusCode >= 400 && statusCode <= 599 {
 			code = strconv.Itoa(statusCode)
@@ -459,11 +461,6 @@ func parsePamError(body []byte, statusCode int) (code, msg string) {
 	msg = fmt.Sprintf("PAM API returned status %d", statusCode)
 	return code, msg
 }
-
-var (
-	safeErrorCodePattern = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9_.-]{0,127}|[3-5][0-9]{2})$`)
-	safeRequestIDPattern = regexp.MustCompile(`^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|(?i:(?:req|trace)[_.:-][a-z0-9_.:-]{1,120}|req(?:pre|daily|zdaily)_[a-z0-9_-]{1,119}|[0-7][0-9a-hjkmnp-tv-z]{25}))$`)
-)
 
 var safeTransportMessages = map[string]string{
 	sdkconstants.ConnectTimeOut:     "Connect Timeout",
@@ -480,13 +477,13 @@ var safeTransportMessages = map[string]string{
 	sdkconstants.InvalidURL:         "Invalid request URL",
 }
 
-// pamRequestID 按稳定顺序选择首个合法的专用响应头值，最后回退到通用请求 ID。
+// pamRequestID 优先使用响应体中合法的请求 ID，再检查响应头。
 func pamRequestID(response *sdkdomain.HttpResponse) string {
-	return response.RequestIdMatching(safeRequestIDPattern.MatchString, "X-IDaaS-Request-ID")
+	return response.RequestIdMatching(sdkerrors.IsValidRequestId)
 }
 
 func safeRequestID(value string) string {
-	if safeRequestIDPattern.MatchString(value) {
+	if sdkerrors.IsValidRequestId(value) {
 		return value
 	}
 	return ""
@@ -568,7 +565,7 @@ func safeCredentialCause(err error) (result error) {
 
 func sanitizeClassifiedSDKError(err error, sentinelCause error) error {
 	safeCode := func(raw string, status int, defaultCode string) string {
-		if safeErrorCodePattern.MatchString(raw) {
+		if sdkerrors.IsBoundedErrorCode(raw) {
 			return raw
 		}
 		if status >= 400 && status <= 599 {

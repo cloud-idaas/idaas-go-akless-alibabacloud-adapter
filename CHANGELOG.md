@@ -1,12 +1,28 @@
 # Changelog
 
-All notable changes to this project are documented here.
+## [Unreleased]
 
-## [v0.1.1-beta.1] (unreleased)
+Target version **`v0.1.3-beta.0`**.
+
+### Error handling and migration
+
+- Preserve bounded PAM codes and request IDs, including `X-IDaaS-Request-Id`. POP HTTP 200 with `code=401` and no role credentials is a 401 failure. Use `Classify(err)` from the Core `errors` package for retry decisions. Keep `errors.As` for 4xx `ClientError` and 5xx `ServerError`. Avoid relying on the `PamApiError` fallback.
+- Retry throttling only during a shared first acquisition or after hard expiry. HTTP 400 `Throttling.User` qualifies for short retries. `NoPermission.OIDCToken` does not.
+- Allow up to three retries with a 2 s total sleep budget. The 3500 ms soft budget limits starting retries. In-flight requests can finish later. Avoid additional transport retries.
+- Retain valid STS credentials on ordinary renewal failure. From `stale` onward only `LENIENT` allows fallback. A failed first acquisition has no local cooldown. Expiry clears local cooldown once and preserves applicable `Retry-After` limits up to 60 s. A failed rescue restarts at a 1 s base with up to 20% jitter. Expired credentials are never returned.
+
+### User-Agent
+
+- Standardize User-Agent with the initiating SDK first, independent package versions, runtime and OS details, and a 512-byte header budget.
+- Use Core `v0.1.3-beta.0` for the shared User-Agent configuration and header format.
+- Sanitize diagnostic labels and fall back safely for invalid overrides; keep shared Core token requests isolated from downstream components.
+
+### Endpoint validation
 
 Endpoints accept surrounding ASCII spaces. Control characters, including tabs and CRLF at either end, now cause a configuration error. Remove these characters from existing endpoint settings before upgrading.
 
 ### Added
+
 - Use the `ossv1`, `ossv2` and `sls` packages for service-specific credentials without importing unrelated cloud SDKs.
 - `WithUserAgentConfiguration(*config.HttpConfiguration)` configures adapter User-Agent metadata. Convenience constructors inherit the Core SDK settings.
 - `WithFailureMode(enums.FailureModeStrict)` opts the STS cache into strict refresh failures; existing callers retain LENIENT fallback.
@@ -14,8 +30,6 @@ Endpoints accept surrounding ASCII spaces. Control characters, including tabs an
 
 ### Changed
 
-- Use published Core `v0.1.2-beta.0` for coordinated credential refresh and bounded retry diagnostics.
-- Upgrade the required `idaas-go-core-sdk` version to `v0.1.2-beta.0`.
 - `GetOIDCToken()` is deprecated and returns an empty string. Obtain tokens directly from the configured Core credential provider when needed.
 - Use the `provider` package for generic credentials without compiling OSS or SLS. The `pam` constructors remain available.
 - Set the SLS dependency baseline to `aliyun-log-go-sdk v0.1.69`, retaining Go 1.22 compatibility and the existing credentials-provider interface.

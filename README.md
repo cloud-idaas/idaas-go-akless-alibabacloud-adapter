@@ -36,7 +36,7 @@ Go SDK for IDaaS (Identity as a Service) AKless Alibaba Cloud Adapter — Enable
 
 - Go >= 1.22
 - Dependencies:
-  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.2-beta.0
+  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.3-beta.0
   - Credential caching relies on Core’s `CacheError.Is` to identify expired values with a refresh failure. Keep replacements and vendored copies consistent with the declared Core version.
   - github.com/aliyun/credentials-go (generic adapter)
   - github.com/aliyun/aliyun-oss-go-sdk (OSS V1 adapter)
@@ -45,9 +45,9 @@ Go SDK for IDaaS (Identity as a Service) AKless Alibaba Cloud Adapter — Enable
 
 For generic credentials, import `github.com/cloud-idaas/idaas-go-akless-alibabacloud-adapter/provider`. Import `ossv1`, `ossv2` or `sls` to build just the selected service SDK. Existing `pam` constructors and their named Go types retain their original package path.
 
-From Core v0.1.0-alpha.3, update custom OIDC providers to implement `GetOidcTokenWithContext(ctx) (string, error)` and custom Core credential providers to implement `GetCredentialWithContext(ctx) (credential.IDaaSCredential, error)`. Pass the context through to the token request so cancellation and deadlines take effect.
+Custom OIDC providers must implement `GetOidcTokenWithContext(ctx) (string, error)` and custom Core credential providers must implement `GetCredentialWithContext(ctx) (credential.IDaaSCredential, error)`. Pass the context through to the token request so cancellation and deadlines take effect.
 
-When a sanitized cause has neither a usable upstream code nor an HTTP error status, its fallback code depends on the source: `HttpRequestFailed`, `OAuth2Failed`, `InvalidConfiguration`, `CacheRefreshFailed`, `CredentialRequestFailed`, `ServerError`, `ClientError`.
+When a sanitized cause has neither a usable upstream code nor an HTTP error status, its fallback code depends on the source: `HttpRequestFailed`, `OAuth2Error`, `InvalidConfiguration`, `CacheRefreshFailed`, `CredentialRequestFailed`, `ServerError`, `ClientError`.
 
 ## Installation
 
@@ -209,11 +209,22 @@ Never log a formatted or serialized cloud SDK credential object.
 - **Failure semantics**: Default and explicit `LENIENT` use the same policy and permit fallback only to a still-valid cached credential after a refresh failure. `WithFailureMode(enums.FailureModeStrict)` propagates failures in the waiting phase. Without valid cached credentials, refresh errors retain their sanitized types and PAM error codes. `ExpiredPamCredential` identifies an already-expired PAM response; `CredentialExpired` indicates expiration before delivery. Core Token failure-mode settings do not configure the STS cache. Refresh diagnostics use the injected logger.
 - **Expiration and snapshots**: The parent `accessCredentialExpiresAt` (Unix seconds) and STS `expiration` are validated when present; the earlier deadline governs refresh and hard expiry. Invalid supplied fields are rejected. `GetStsCredential` returns an independent snapshot that callers may modify without changing the cache.
 
+## Upgrading to `v0.1.3-beta.0` and handling STS retries
+
+Import `github.com/cloud-idaas/idaas-go-core-sdk/errors` as `coreerrors`. Replace checks for fallback strings such as `PamApiError` with `Kind`, `StatusCode`, `ErrorCode` and `RequestId` from `coreerrors.Classify(err)`. PAM preserves bounded service codes and checks the body for a request ID before headers such as `X-IDaaS-Request-Id`. Standard `errors.As` still matches `ClientError` for 4xx and `ServerError` for 5xx. POP HTTP 200 with `code=401` and no role credentials is a 401 failure.
+
+HTTP 400 `Throttling.User` permits short STS retries. `NoPermission.OIDCToken` indicates a rejected token and requires checking the OIDC assertion. Use `coreerrors.IsThrottling(err)` to identify throttling. `coreerrors.IsRetryable(err)` also includes transient failures.
+
+- **First acquisition or hard expiry.** Only throttling triggers short retries. Callers share one refresh with up to three retries. Equal Jitter waits are 150–300, 300–600 and 550–1100 ms. A valid `Retry-After` takes precedence if longer. The 2-second budget limits scheduled backoffs. A late wake-up counts against future waits. The scheduled retry still runs if the 3500 ms budget and caller deadline allow it.
+- **Timeouts.** A 3500 ms soft budget counts network time and actual sleep from the first request. The provider skips a wait that would use up this budget and checks again before sending a retry. In-flight requests keep their original timeouts and can still succeed beyond the budget. One caller timing out does not cancel shared work. Disable additional retries in custom HTTP clients.
+- **Renewal.** An ordinary failure ends the round immediately and preserves the valid credential. Both modes can serve it after failed prefetch. From `stale` onward, only `LENIENT` may fall back after failure or during cooldown. `STRICT` returns an error. Neither mode returns expired credentials.
+- **Cooldown.** No request starts during cooldown. A cache that has never held credentials has no local delay. Renewal and rescue failures use 1, 2, 4, 8, then 10 s plus 0–20% jitter. Hard expiry resets the local delay and count once. A valid `Retry-After` on throttling or HTTP 503/429 still applies for up to 60 s. Once allowed, the first caller starts a rescue refresh. Failure restarts cooldown at a 1 s base. Success clears it.
+
 ## User-Agent
 
-Requests made by this adapter to IDaaS PAM include `idaas-go-core-sdk/<core-version>` and `idaas-go-akless-alibabacloud-adapter/<adapter-version>`. Each version comes from its own module build metadata, or an explicit `-ldflags -X` stamp; local source replacements use `0.0.0-dev`.
+Requests made by this adapter to IDaaS PAM start with `idaas-go-akless-alibabacloud-adapter/<adapter-version> idaas-go-core-sdk/<core-version> Go/<go-version> OS(<goos>; <goarch>)`. Each version comes from its own module build metadata, or an explicit `-ldflags -X` stamp; local source replacements use `unknown`.
 
-The convenience factory inherits Core's hostname switch/alias, application name/version, and deployment label. Advanced constructors accept `WithUserAgentConfiguration(*config.HttpConfiguration)` from the Core config package; this option affects only User-Agent metadata. The header is validated and built during construction.
+The convenience factory inherits Core's hostname switch/alias, application name/version, and deployment label. Advanced constructors accept `WithUserAgentConfiguration(*config.HttpConfiguration)` from the Core config package; this option affects only User-Agent metadata. The header is sanitized and built during construction within a 512-byte budget.
 
 These are direct PAM REST calls, so they do not add an unused `idaas-go-pam-client-sdk` identifier. Core's own Token requests retain the Core identifier; cloud service SDKs continue to control their own request headers.
 

@@ -759,11 +759,11 @@ func TestPamRepeatedRequestIDAndProxyAddress(t *testing.T) {
 		t.Fatalf("响应头选择不稳定：%q", got)
 	}
 	r.Headers = map[string][]string{"X-Request-Id": {"bad value"}, "X-Ca-Request-Id": {"trace.gateway"}}
-	r.Body = []byte(`{"request_id":"bad value","requestId":"REQ-body"}`)
+	r.Body = []byte(`{"request_id":"bad value"}`)
 	if got := pamRequestID(r); got != "trace.gateway" {
 		t.Fatalf("合法的网关 ID 被遮蔽：%q", got)
 	}
-	delete(r.Headers, "X-Ca-Request-Id")
+	r.Body = []byte(`{"request_id":"bad value","requestId":"REQ-body"}`)
 	if got := pamRequestID(r); got != "REQ-body" {
 		t.Fatalf("合法的响应体 ID 被遮蔽：%q", got)
 	}
@@ -787,7 +787,7 @@ func TestSanitizedOAuthTypeAndCode(t *testing.T) {
 		}
 		safe := safeCredentialCause(err)
 		var oauth *sdkerrors.OAuth2Error
-		if !errors.As(safe, &oauth) || oauth.HTTPStatus != status || oauth.OAuthCode != sdkconstants.OAuth2Failed || oauth.OAuthDescription != "" || oauth.RawBody != "" || oauth.RequestId() != "req-example" || strings.Contains(safe.Error(), opaque) {
+		if !errors.As(safe, &oauth) || oauth.HTTPStatus != status || oauth.OAuthCode != opaque || oauth.OAuthDescription != "" || oauth.RawBody != "" || oauth.RequestId() != "req-example" || strings.Contains(safe.Error(), "details") || strings.Contains(safe.Error(), "body") {
 			t.Fatalf("OAuth 脱敏结果异常：%v", safe)
 		}
 	}

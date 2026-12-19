@@ -105,11 +105,16 @@ func TestCacheContract_PreservesPamErrorsWithoutValidCredentials(t *testing.T) {
 				if value != nil {
 					t.Fatal("no mode may return credentials at the hard expiration boundary")
 				}
-				if !errors.Is(err, cache.ErrRefreshInBackoff) || !sdkerrors.HasCode(err, response.code) {
+				assertCacheContractPamError(t, err, response.status, response.code)
+				if http.calls != 3 {
+					t.Fatalf("expected one immediate rescue, got %d requests", http.calls)
+				}
+				value, err = p.GetStsCredential()
+				if value != nil || !errors.Is(err, cache.ErrRefreshInBackoff) || !sdkerrors.HasCode(err, response.code) {
 					t.Fatalf("expected cooldown with preserved PAM classification, got %v", err)
 				}
-				if http.calls != 2 {
-					t.Fatalf("wall-clock expiration must not bypass monotonic cooldown, got %d requests", http.calls)
+				if http.calls != 3 {
+					t.Fatalf("repeated read bypassed rescue cooldown, got %d requests", http.calls)
 				}
 				if strings.Contains(strings.Join(log.entries, "\n"), secret) {
 					t.Fatal("refresh diagnostics expose the response description")

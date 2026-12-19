@@ -97,7 +97,7 @@ func TestRefreshCredential_PreservesPamErrorCodes(t *testing.T) {
 				var headers map[string][]string
 				if format == "idaas" {
 					headers = map[string][]string{"x-idaas-request-id": {"req-header"}}
-					wantID = "req-header"
+					// The valid body request ID takes precedence.
 				}
 				if format == "oauth" {
 					response["error"], response["error_description"] = tc.code, secret
